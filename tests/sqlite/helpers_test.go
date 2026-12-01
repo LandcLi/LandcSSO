@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -40,4 +41,23 @@ func registerRequest(username, password string) *userv1.RegisterRequest {
 		DeviceFingerprint: "sso-sqlite-smoke",
 		UserAgent:         "sso-sqlite-smoke-test",
 	}
+}
+
+// registerActiveUser 注册一个活跃用户并返回其 ID。
+//
+// 为什么令牌测试必须走这里，而不能像以前那样随手写一个 userID：
+// 2026-12-01 起 ValidateToken 会回源用户中心检查账号状态，令牌不能再属于
+// 「一个凭空捏造的数字」。这也顺带说明那个洞曾经有多真 —— 之前 501/502/503
+// 这类用户ID 根本不存在，令牌照样畅通，因为授权链从头到尾没人问过「这个人还在吗」。
+func registerActiveUser(t *testing.T, username string) uint {
+	t.Helper()
+	const password = "Passw0rd!"
+	resp, err := userService().Register(context.Background(), registerRequest(username, password))
+	if err != nil {
+		t.Fatalf("register %s: %v", username, err)
+	}
+	if resp == nil || resp.UserID == 0 {
+		t.Fatalf("register %s 返回空用户ID", username)
+	}
+	return resp.UserID
 }

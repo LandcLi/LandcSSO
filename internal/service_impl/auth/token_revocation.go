@@ -10,6 +10,9 @@ import (
 	"github.com/LandcLi/landc-go/log/facade"
 	"gorm.io/gorm"
 
+	userapi "github.com/LandcLi/LandcUserManager/api/user"
+	userv1 "github.com/LandcLi/LandcUserManager/api/user/v1"
+
 	"github.com/LandcLi/LandcSSO/dao"
 	"github.com/LandcLi/LandcSSO/utility/config"
 )
@@ -127,4 +130,39 @@ func (s *authServiceImpl) revokeByTokenString(ctx context.Context, tokenString s
 	}
 	s.markRevokedInCache(ctx, tokenString, revokeCacheTTL(token.ExpiresAt))
 	return nil
+}
+
+// 账号状态取值，与 LandcUserManager 的 model.User.Status 同一套。
+//
+// 只把 1 当「可用」是刻意的：0（管理员禁用）与 2（用户自助注销）都必须
+// 立刻失去已签发令牌，而将来若新增状态（例如 3 = 冻结），默认落到拒绝这一边，
+// 而不是因为「没在这个 switch 里」被静默放行。
+const (
+	accountStatusDisabled    = 0
+	accountStatusActive      = 1
+	accountStatusDeactivated = 2
+)
+
+// isAccountUsable 判断某个用户 ID 现在是否还允许持有已签发的令牌。
+//
+// 返回 (true, nil) 可用；(false, nil) 不可用（注销 / 禁用 / 用户不存在）；
+// (_, err) 表示问不到（用户中心不可用），调用方按失败关闭处理。
+//
+// 为什么用户不存在也算不可用：令牌签名有效但库里没有这个人，说明账号被硬删了
+// （或令牌是伪造之外的其他异常路径），此时没有任何理由继续放行。
+func (s *authServiceImpl) isAccountUsable(ctx context.Context, userID uint) (bool, error) {
+	ctrl := userapi.UserGateway.Get()
+	if ctrl == nil {
+		return false, errors.New("用户中心未注册")
+	}
+
+	info, err := ctrl.GetUserInfo(ctx, &userv1.GetUserInfoRequest{UserID: userID})
+	if err != nil {
+		return false, err
+	}
+	if info == nil {
+		return false, errors.New("用户中心返回空档案")
+	}
+
+	return info.Status == accountStatusActive, nil
 }

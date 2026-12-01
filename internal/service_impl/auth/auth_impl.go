@@ -242,6 +242,29 @@ func (s *authServiceImpl) ValidateToken(ctx context.Context, tokenString string,
 		if revoked {
 			return nil, errors.New("令牌已失效")
 		}
+
+		// 账号状态检查：与上面那条同源，是同一个洞的另一半。
+		//
+		// 令牌是一张「签发那一刻的快照」，签出去之后就与账号解绑了 ——
+		// 用户注销（Status=2）、被管理员禁用（Status=0）之后，令牌在到期前
+		// 依然签名有效、依然能通过撤销检查。于是「注销即失效」是句空话：
+		// 下游拿着它照样换票、照样读数据。
+		//
+		// 唯一可信来源是用户中心，所以每次校验都回源问一次。
+		// 代价是每条鉴权多一次用户查询（local 模式是进程内一次主键查询，
+		// remote 模式是一次 HTTP 往返）；这里不做缓存，因为缓存会把
+		// 「立刻失效」变成「最多 N 秒后失效」，而用户注销后最不该看到的就是
+		// 「我明明注销了，它还能用」。
+		active, err := s.isAccountUsable(ctx, claims.UserID)
+		if err != nil {
+			// 与撤销检查同一条判据：问不到就当失效。
+			// 放行一个「可能已注销」的账号，等于把安全性交给可用性。
+			facade.Errorf("校验账号状态失败（user_id=%d），按拒绝处理: %v", claims.UserID, err)
+			return nil, errors.New("账号状态校验失败")
+		}
+		if !active {
+			return nil, errors.New("账号已不可用")
+		}
 	}
 
 	return &model.Claims{

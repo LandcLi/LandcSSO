@@ -47,7 +47,7 @@ type tokenPair struct {
 func TestValidTokenAccepted(t *testing.T) {
 	setupSQLiteEnv(t)
 
-	p := issueToken(t, 501, "valid-user")
+	p := issueToken(t, registerActiveUser(t, "valid_user"), "valid-user")
 	if _, err := service.GetAuthService().ValidateToken(
 		context.Background(), p.access, "127.0.0.1", "fp-revoke"); err != nil {
 		t.Fatalf("未撤销的令牌应通过校验，实际失败: %v", err)
@@ -61,7 +61,7 @@ func TestRevokedTokenRejected(t *testing.T) {
 	ctx := context.Background()
 	svc := service.GetAuthService()
 
-	p := issueToken(t, 502, "revoke-user")
+	p := issueToken(t, registerActiveUser(t, "revoke_user"), "revoke-user")
 
 	// 撤销前可用
 	if _, err := svc.ValidateToken(ctx, p.access, "127.0.0.1", "fp-revoke"); err != nil {
@@ -85,9 +85,10 @@ func TestLogoutInvalidatesTokens(t *testing.T) {
 	ctx := context.Background()
 	svc := service.GetAuthService()
 
-	p := issueToken(t, 503, "logout-user")
+	userID := registerActiveUser(t, "logout_user")
+	p := issueToken(t, userID, "logout-user")
 
-	if err := svc.Logout(ctx, 503, "127.0.0.1", "fp-revoke", "test-agent"); err != nil {
+	if err := svc.Logout(ctx, userID, "127.0.0.1", "fp-revoke", "test-agent"); err != nil {
 		t.Fatalf("Logout: %v", err)
 	}
 
@@ -106,13 +107,14 @@ func TestConcurrentSessionKickInvalidatesOldest(t *testing.T) {
 	ctx := context.Background()
 	svc := service.GetAuthService()
 
-	const userID = uint(504)
 	// 测试配置 MaxConcurrentSessions = 5，签发 6 个令牌，
 	// 第 6 次登录会把最旧的那个标记撤销。
+	// 用户必须真的存在：ValidateToken 会回源用户中心检查账号状态。
+	realUserID := registerActiveUser(t, "kick_user")
 	var first *tokenPair
 	var last *tokenPair
 	for i := 0; i < 6; i++ {
-		p := issueToken(t, userID, "kick-user")
+		p := issueToken(t, realUserID, "kick-user")
 		if i == 0 {
 			first = p
 		}
@@ -125,7 +127,7 @@ func TestConcurrentSessionKickInvalidatesOldest(t *testing.T) {
 
 	// 诊断：打印库中该用户全部令牌的状态
 	var all []model.Token
-	if err := framedb.GetDB().Where("user_id = ?", userID).Order("id").Find(&all).Error; err == nil {
+	if err := framedb.GetDB().Where("user_id = ?", realUserID).Order("id").Find(&all).Error; err == nil {
 		for _, tk := range all {
 			t.Logf("id=%d created=%s revoked=%v", tk.ID, tk.CreatedAt.Format("15:04:05.000000"), tk.Revoked)
 		}
@@ -151,7 +153,7 @@ func TestUnknownAccessTokenRejected(t *testing.T) {
 	setupSQLiteEnv(t)
 
 	// 先用一个用户签出令牌，再直接把它对应的记录删掉，模拟被清理。
-	p := issueToken(t, 505, "ghost-user")
+	p := issueToken(t, registerActiveUser(t, "ghost_user"), "ghost-user")
 
 	// 用一个未登记过的用户签发（不落库的方式拿不到，改为篡改）：
 	// 这里直接用「签发后删除记录」来构造幽灵令牌。
