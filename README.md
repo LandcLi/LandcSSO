@@ -16,7 +16,11 @@ LandcSSO是一个基于Go语言开发的单点登录（SSO）系统，支持OAut
 - **详细的文档**：完善的设计文档（[docs/design.md](docs/design.md)）和 API 文档（[docs/api.md](docs/api.md)）
 - **单元测试**：覆盖随机令牌生成、RSA 密钥持久化、客户端密钥哈希、redirect_uri 校验、SSRF 防护等
 
-> **功能状态说明**：扫码登录、生物识别登录、短信验证码、静默登录、异地登录检测目前为**规划中**（后端依赖 LandcUserManager，尚未实现）。
+> **功能状态说明（2026-12-05 按代码核对）**：扫码登录、生物识别登录、获取第三方授权链接
+> 在服务端**没有注册任何端点**，SDK 里对应的方法已删除（它们请求的是 `/user/*`，
+> 而本仓库从未注册过 `/user/*`）。短信验证码、静默登录、异地登录检测同样未实现。
+> 这些都属于 SSO 职责内但尚未做的事，不是「依赖 LandcUserManager」——
+> 用户账号在 LUM，认证方式的编排在 SSO。要用时先加服务端端点，再加 SDK 方法。
 
 ## 技术栈
 
@@ -30,9 +34,14 @@ LandcSSO是一个基于Go语言开发的单点登录（SSO）系统，支持OAut
 
 | 系统 | 负责 |
 | --- | --- |
-| **LandcSSO**（本仓库） | 客户端注册、授权码、令牌签发与校验、会话、审计、OIDC 元数据 |
+| **LandcSSO**（本仓库） | 客户端注册、授权码、令牌签发与校验、会话、第三方登录、OIDC 元数据。**不含**用户资料、审计、监控 |
 | **LandcUserManager** | 用户账号、密码、登录历史、可信设备、第三方账号绑定 |
-| **LandcPermission** / **LandcOrg** | 角色权限、组织架构（由业务方按需接入） |
+| **LandcPermission** / **LandcOrg** | 角色权限、组织架构、审计日志（`/api/permission/audit/list`、`/api/ticket/audit`，由业务方按需接入） |
+
+最小功能拆分：SSO 只做「认证」这一件事。2026-12-05 按这条原则删掉了
+`docs/api.md` 里三整章（用户管理 `/user/*`、审计 `/audit/*`、监控 `/monitor/*`）
+以及服务层的 `audit`/`monitor` 实现、SDK 里指向这些路径的方法 —— 它们**从来没有
+注册过路由**，属于职责越界与未接线代码，留着只会让调用方按文档调到 401。
 
 SSO 不直接读写用户表：用户相关操作全部经 `LandcUserManager`。
 `user_manager.mode` 可选 `local`（进程内，单二进制部署）或 `remote`（独立部署，HTTP 调用），
@@ -360,7 +369,7 @@ curl -X POST http://127.0.0.1:8080/auth/revoke-user-tokens \
 ### 1. 初始化SDK
 
 ```go
-import "github.com/LandcLi/LandcSSO/pkg/sdk"
+import "github.com/LandcLi/LandcSSO/utility/sdk"
 
 config := &sdk.Config{
     ClientID:     "test-client",
@@ -430,200 +439,6 @@ req := &sdk.ThirdPartyLoginRequest{
 tokenResp, err := client.ThirdPartyLogin(req)
 if err != nil {
     // 处理错误
-}
-```
-
-### 7. 获取第三方授权链接
-
-#### 7.1 获取微信授权链接
-
-```go
-redirectURI := "http://localhost:3000/wechat/callback"
-state := "123456"
-
-authURL, err := client.GetWechatAuthURL(redirectURI, state)
-if err != nil {
-    // 处理错误
-}
-// 重定向用户到authURL
-```
-
-#### 7.2 获取GitHub授权链接
-
-```go
-redirectURI := "http://localhost:3000/github/callback"
-state := "123456"
-scope := "user:email"
-codeChallenge := "challenge123"
-codeChallengeMethod := "S256"
-
-authURL, err := client.GetGitHubAuthURL(redirectURI, state, scope, codeChallenge, codeChallengeMethod)
-if err != nil {
-    // 处理错误
-}
-// 重定向用户到authURL
-```
-
-#### 7.3 获取支付宝授权链接
-
-```go
-redirectURI := "http://localhost:3000/alipay/callback"
-state := "123456"
-
-authURL, err := client.GetAlipayAuthURL(redirectURI, state)
-if err != nil {
-    // 处理错误
-}
-// 重定向用户到authURL
-```
-
-#### 7.4 服务端回调端点（推荐）
-
-第三方授权后由 **SSO 后端统一处理回调**（无需前端参与 code 交换）：
-
-- 回调端点：`GET /auth/callback/:provider`（如 `/auth/callback/github`）
-- GitHub 授权后 302 重定向到该端点（携带 `code` + `state`）
-- SSO 服务端依次执行：**校验 state（防 CSRF）→ 用 code 换 token → 调 LUM 完成登录/注册**
-- 成功后 302 重定向到 `frontend.callback_url`（配置项），token 通过 URL fragment 传递（不进入服务器日志）
-
-**配置示例**（config.yaml）：
-
-```yaml
-frontend:
-  # 回调成功后重定向的前端地址，前端从 URL fragment 中读取 token/refresh_token
-  callback_url: "http://localhost:3000"
-
-third_party:
-  github:
-    client_id: "<Client ID>"
-    client_secret: "<Client Secret>"
-    # 必须与 GitHub OAuth App 注册的 Authorization callback URL 的 scheme://host:port 完全一致
-    redirect_uri: "http://localhost:18080/auth/callback/github"
-```
-
-> **state 说明**：state 由 SSO 服务端生成（`POST /auth/third-party-login` 返回 `data.state`），
-> 回调时（`POST /auth/login` 或服务端回调端点）必须原样回传，校验通过后一次性销毁。
-
-### 8. 生物识别登录（规划中）
-
-> ⚠️ 该功能后端尚未实现（依赖 LandcUserManager），SDK 方法调用会返回"接口不存在"，请勿在生产接入。
-
-```go
-req := &sdk.BiometricLoginRequest{
-    UserID:       "123456",
-    BiometricID:  "fingerprint_1",
-    Signature:    "biometric_signature",
-    DeviceID:     "device_123",
-    DeviceInfo:   "iPhone 13",
-}
-
-tokenResp, err := client.BiometricLogin(req)
-if err != nil {
-    // 处理错误
-}
-```
-
-### 9. 扫码登录（规划中）
-
-> ⚠️ 该功能后端尚未实现（依赖 LandcUserManager），SDK 方法调用会返回"接口不存在"，请勿在生产接入。
-
-#### 9.1 开始扫码登录
-
-```go
-req := &sdk.ScanCodeLoginRequest{
-    ClientID:    "test-client",
-    RedirectURI: "http://localhost:3000/callback",
-    Scope:       "openid profile email",
-    State:       "123456",
-}
-
-qrcodeResp, err := client.StartScanCodeLogin(req)
-if err != nil {
-    // 处理错误
-}
-
-// 显示二维码给用户
-fmt.Println("QR Code URL:", qrcodeResp.QRCodeURL)
-fmt.Println("QR Code ID:", qrcodeResp.QRCodeID)
-```
-
-#### 8.2 检查扫码登录状态
-
-```go
-req := &sdk.ScanCodeStatusRequest{
-    Code: qrcodeResp.QRCodeID,
-}
-
-statusResp, err := client.CheckScanCodeStatus(req)
-if err != nil {
-    // 处理错误
-}
-
-if statusResp.Status == "completed" && statusResp.TokenResponse != nil {
-    // 登录成功，获取令牌
-    accessToken := statusResp.TokenResponse.AccessToken
-}
-```
-
-### 9. 审计日志
-
-```go
-req := &sdk.AuditLogRequest{
-    UserID:    "123456",
-    EventType: "login",
-    StartTime: time.Now().Add(-24 * time.Hour),
-    EndTime:   time.Now(),
-    Page:      1,
-    PageSize:  10,
-}
-
-logsResp, err := client.GetAuditLogs(req)
-if err != nil {
-    // 处理错误
-}
-
-// 处理审计日志
-for _, log := range logsResp.Logs {
-    fmt.Println("Event:", log.EventType, "at", log.Timestamp)
-}
-```
-
-### 10. 监控
-
-#### 10.1 获取系统状态
-
-```go
-systemStatus, err := client.GetSystemStatus()
-if err != nil {
-    // 处理错误
-}
-
-fmt.Println("CPU Usage:", systemStatus.CPUUsage)
-fmt.Println("Memory Usage:", systemStatus.MemoryUsage)
-```
-
-#### 10.2 获取认证指标
-
-```go
-authMetrics, err := client.GetAuthMetrics()
-if err != nil {
-    // 处理错误
-}
-
-fmt.Println("Login Success Rate:", authMetrics.LoginSuccessRate)
-fmt.Println("Average Login Latency:", authMetrics.AverageLoginLatency)
-```
-
-#### 10.3 获取异常事件
-
-```go
-exceptionEvents, err := client.GetExceptionEvents()
-if err != nil {
-    // 处理错误
-}
-
-for _, event := range exceptionEvents.Events {
-    fmt.Println("Exception:", event.Type, "at", event.Timestamp)
 }
 ```
 

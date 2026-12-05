@@ -8,6 +8,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// publicPrefixes 免鉴权前缀。**每一条都必须对应一条真实注册的路由** ——
+// 2026-12-05 清掉了两条幽灵条目：`/auth/register`（注册在 LandcUserManager，
+// 本仓库从来没有这个端点）和 `/getjwks`（真实路径是 `/auth/jwks`）。
+// 幽灵条目不报错，但会让读代码的人以为存在这些端点，排查时会走错方向。
 var publicPrefixes = []string{
 	// OIDC Discovery 与 JWKS 必须匿名可访问：
 	// 客户端在拿到任何凭据之前就要拉 discovery，验证签名又要拉 JWKS。
@@ -16,13 +20,11 @@ var publicPrefixes = []string{
 	"/auth/login",
 	"/auth/token",
 	"/auth/refresh-token",
-	"/auth/register",
 	"/auth/third-party-login",
 	// 第三方 OAuth 授权回调（浏览器被第三方 302 重定向，无 Bearer token）
 	"/auth/callback",
 	"/auth/verify-auth-code",
 	"/auth/introspect",
-	"/getjwks",
 	"/auth/exchange-temp-token",
 	// 账号生命周期钩子：调用方是 LandcUserManager（服务间共享密钥），
 	// 调用时机在改密流程之中 —— 用户手里的令牌正在作废，不能拿它鉴权。

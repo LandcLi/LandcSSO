@@ -83,46 +83,6 @@ type ThirdPartyLoginRequest struct {
 	State    string `json:"state"`
 }
 
-// BiometricLoginRequest 生物识别登录请求
-type BiometricLoginRequest struct {
-	UserID            string `json:"user_id"`
-	DeviceFingerprint string `json:"device_fingerprint"`
-	BiometricData     string `json:"biometric_data"`
-}
-
-// ScanCodeLoginRequest 扫码登录请求
-type ScanCodeLoginRequest struct {
-	ClientID string `json:"client_id"`
-}
-
-// ScanCodeVerifyRequest 扫码验证请求
-type ScanCodeVerifyRequest struct {
-	Code   string `json:"code"`
-	UserID string `json:"user_id"`
-}
-
-// ScanCodeStatusRequest 扫码状态请求
-type ScanCodeStatusRequest struct {
-	Code string `json:"code"`
-}
-
-// ScanCodeCompleteRequest 扫码完成请求
-type ScanCodeCompleteRequest struct {
-	Code string `json:"code"`
-}
-
-// ScanCodeLoginResponse 扫码登录响应
-type ScanCodeLoginResponse struct {
-	Code   string `json:"code"`
-	QRCode string `json:"qrcode"`
-}
-
-// ScanCodeStatusResponse 扫码状态响应
-type ScanCodeStatusResponse struct {
-	Status        string         `json:"status"`
-	TokenResponse *TokenResponse `json:"token_response,omitempty"`
-}
-
 // DeviceInfo 设备信息
 type DeviceInfo struct {
 	ID                string `json:"id"`
@@ -137,56 +97,8 @@ type DeviceInfo struct {
 	UpdatedAt         string `json:"updated_at"`
 }
 
-// AuditLogEntry 审计日志条目
-type AuditLogEntry struct {
-	ID        string `json:"id"`
-	EventType string `json:"event_type"`
-	UserID    string `json:"user_id"`
-	Username  string `json:"username"`
-	IP        string `json:"ip"`
-	UserAgent string `json:"user_agent"`
-	Details   string `json:"details"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
-}
-
-// SystemStatusResponse 系统状态响应
-type SystemStatusResponse struct {
-	System struct {
-		CPU    float64 `json:"cpu"`
-		Memory float64 `json:"memory"`
-		Disk   float64 `json:"disk"`
-	} `json:"system"`
-	Services struct {
-		MySQL string `json:"mysql"`
-		Redis string `json:"redis"`
-		SSO   string `json:"sso"`
-	} `json:"services"`
-	Metrics struct {
-		AuthSuccessRate   float64 `json:"auth_success_rate"`
-		AuthLatency       float64 `json:"auth_latency"`
-		TokenIssuanceRate float64 `json:"token_issuance_rate"`
-	} `json:"metrics"`
-}
-
-// MetricEntry 指标条目
-type MetricEntry struct {
-	Name      string  `json:"name"`
-	Value     float64 `json:"value"`
-	Timestamp string  `json:"timestamp"`
-}
-
-// AnomalyEvent 异常事件
-type AnomalyEvent struct {
-	ID                string `json:"id"`
-	EventType         string `json:"event_type"`
-	Severity          string `json:"severity"`
-	Description       string `json:"description"`
-	UserID            string `json:"user_id"`
-	IP                string `json:"ip"`
-	DeviceFingerprint string `json:"device_fingerprint"`
-	Status            string `json:"status"`
-	Timestamp         string `json:"timestamp"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
-}
+// 已删除的类型（2026-12-05，同上）：BiometricLoginRequest、ScanCodeLoginRequest、
+// ScanCodeVerifyRequest、ScanCodeStatusRequest、ScanCodeCompleteRequest、
+// ScanCodeLoginResponse、ScanCodeStatusResponse、AuditLogEntry、SystemStatusResponse、
+// MetricEntry、AnomalyEvent —— 它们只服务于那些打 `/user/*` 与 `/audit/*`、
+// `/monitor/*` 的方法，方法删了类型就没有使用者。原始定义见 git 历史。

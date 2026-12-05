@@ -37,7 +37,7 @@ func (c *Client) GetAuthorizationURL(state string) string {
 	params.Add("scope", c.config.Scope)
 	params.Add("state", state)
 
-	return fmt.Sprintf("%s/authorize?%s", c.config.Issuer, params.Encode())
+	return fmt.Sprintf("%s/auth/authorize?%s", c.config.Issuer, params.Encode())
 }
 
 // ExchangeToken 交换令牌
@@ -51,7 +51,7 @@ func (c *Client) ExchangeToken(code string) (*TokenResponse, error) {
 	data.Add("redirect_uri", c.config.RedirectURI)
 
 	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/token", c.config.Issuer), data)
+	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/token", c.config.Issuer), data)
 	if err != nil {
 		facade.Errorf("交换令牌请求失败: %v", err)
 		return nil, err
@@ -84,7 +84,7 @@ func (c *Client) RefreshToken(refreshToken string) (*TokenResponse, error) {
 	data.Add("client_secret", c.config.ClientSecret)
 
 	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/token", c.config.Issuer), data)
+	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/token", c.config.Issuer), data)
 	if err != nil {
 		facade.Errorf("刷新令牌请求失败: %v", err)
 		return nil, err
@@ -116,7 +116,7 @@ func (c *Client) IntrospectToken(token string) (*IntrospectResponse, error) {
 	data.Add("client_secret", c.config.ClientSecret)
 
 	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/introspect", c.config.Issuer), data)
+	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/introspect", c.config.Issuer), data)
 	if err != nil {
 		facade.Errorf("验证令牌请求失败: %v", err)
 		return nil, err
@@ -142,7 +142,7 @@ func (c *Client) IntrospectToken(token string) (*IntrospectResponse, error) {
 // GetUserInfo 获取用户信息
 func (c *Client) GetUserInfo(accessToken string) (*UserInfoResponse, error) {
 	// 创建请求
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/userinfo", c.config.Issuer), nil)
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s/auth/userinfo", c.config.Issuer), nil)
 	if err != nil {
 		facade.Errorf("创建用户信息请求失败: %v", err)
 		return nil, err
@@ -182,7 +182,7 @@ func (c *Client) Logout(accessToken string) error {
 	data.Add("token", accessToken)
 
 	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/logout", c.config.Issuer), data)
+	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/logout", c.config.Issuer), data)
 	if err != nil {
 		facade.Errorf("登出请求失败: %v", err)
 		return err
@@ -208,7 +208,7 @@ func (c *Client) ThirdPartyLogin(req *ThirdPartyLoginRequest) (*TokenResponse, e
 	}
 
 	// 创建请求
-	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/user/third-party-login", c.config.Issuer), bytes.NewBuffer(data))
+	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/auth/third-party-login", c.config.Issuer), bytes.NewBuffer(data))
 	if err != nil {
 		facade.Errorf("创建第三方登录请求失败: %v", err)
 		return nil, err
@@ -243,544 +243,17 @@ func (c *Client) ThirdPartyLogin(req *ThirdPartyLoginRequest) (*TokenResponse, e
 }
 
 // BiometricLogin 生物识别登录
-func (c *Client) BiometricLogin(req *BiometricLoginRequest) (*TokenResponse, error) {
-	// 构建请求体
-	data, err := json.Marshal(req)
-	if err != nil {
-		facade.Errorf("序列化生物识别登录请求失败: %v", err)
-		return nil, err
-	}
-
-	// 创建请求
-	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/user/biometric-login", c.config.Issuer), bytes.NewBuffer(data))
-	if err != nil {
-		facade.Errorf("创建生物识别登录请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	httpReq.Header.Add("Content-Type", "application/json")
-	httpReq.Header.Add("X-Client-ID", c.config.ClientID)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		facade.Errorf("生物识别登录请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("生物识别登录失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("生物识别登录失败")
-	}
-
-	// 解析响应
-	var tokenResp TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		facade.Errorf("解析生物识别登录响应失败: %v", err)
-		return nil, err
-	}
-
-	return &tokenResp, nil
-}
-
-// GetWechatAuthURL 获取微信授权链接
-func (c *Client) GetWechatAuthURL(redirectURI string, state string) (string, error) {
-	// 构建请求URL
-	params := url.Values{}
-	params.Add("redirect_uri", redirectURI)
-	params.Add("state", state)
-
-	authURL := fmt.Sprintf("%s/user/third-party-login/wechat/auth-url?%s", c.config.Issuer, params.Encode())
-
-	// 发送请求
-	resp, err := http.Get(authURL)
-	if err != nil {
-		facade.Errorf("获取微信授权链接失败: %v", err)
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取微信授权链接失败，状态码: %d", resp.StatusCode)
-		return "", errors.New("获取微信授权链接失败")
-	}
-
-	// 解析响应
-	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			AuthURL string `json:"auth_url"`
-			State   string `json:"state"`
-		} `json:"data"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		facade.Errorf("解析微信授权链接响应失败: %v", err)
-		return "", err
-	}
-
-	return result.Data.AuthURL, nil
-}
-
-// GetGitHubAuthURL 获取GitHub授权链接
-func (c *Client) GetGitHubAuthURL(redirectURI string, state string, scope string, codeChallenge string, codeChallengeMethod string) (string, error) {
-	// 构建请求URL
-	params := url.Values{}
-	params.Add("redirect_uri", redirectURI)
-	params.Add("state", state)
-	params.Add("scope", scope)
-	params.Add("code_challenge", codeChallenge)
-	params.Add("code_challenge_method", codeChallengeMethod)
-
-	authURL := fmt.Sprintf("%s/user/third-party-login/github/auth-url?%s", c.config.Issuer, params.Encode())
-
-	// 发送请求
-	resp, err := http.Get(authURL)
-	if err != nil {
-		facade.Errorf("获取GitHub授权链接失败: %v", err)
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取GitHub授权链接失败，状态码: %d", resp.StatusCode)
-		return "", errors.New("获取GitHub授权链接失败")
-	}
-
-	// 解析响应
-	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			AuthURL string `json:"auth_url"`
-			State   string `json:"state"`
-		} `json:"data"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		facade.Errorf("解析GitHub授权链接响应失败: %v", err)
-		return "", err
-	}
-
-	return result.Data.AuthURL, nil
-}
-
-// GetAlipayAuthURL 获取支付宝授权链接
-func (c *Client) GetAlipayAuthURL(redirectURI string, state string) (string, error) {
-	// 构建请求URL
-	params := url.Values{}
-	params.Add("redirect_uri", redirectURI)
-	params.Add("state", state)
-
-	authURL := fmt.Sprintf("%s/user/third-party-login/alipay/auth-url?%s", c.config.Issuer, params.Encode())
-
-	// 发送请求
-	resp, err := http.Get(authURL)
-	if err != nil {
-		facade.Errorf("获取支付宝授权链接失败: %v", err)
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取支付宝授权链接失败，状态码: %d", resp.StatusCode)
-		return "", errors.New("获取支付宝授权链接失败")
-	}
-
-	// 解析响应
-	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			AuthURL string `json:"auth_url"`
-			State   string `json:"state"`
-		} `json:"data"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		facade.Errorf("解析支付宝授权链接响应失败: %v", err)
-		return "", err
-	}
-
-	return result.Data.AuthURL, nil
-}
-
-// StartScanCodeLogin 开始扫码登录
-func (c *Client) StartScanCodeLogin(req *ScanCodeLoginRequest) (*ScanCodeLoginResponse, error) {
-	// 构建请求体
-	data, err := json.Marshal(req)
-	if err != nil {
-		facade.Errorf("序列化扫码登录请求失败: %v", err)
-		return nil, err
-	}
-
-	// 创建请求
-	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/user/scan-code-login", c.config.Issuer), bytes.NewBuffer(data))
-	if err != nil {
-		facade.Errorf("创建扫码登录请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	httpReq.Header.Add("Content-Type", "application/json")
-
-	// 发送请求
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		facade.Errorf("扫码登录请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("扫码登录失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("扫码登录失败")
-	}
-
-	// 解析响应
-	var scanCodeResp ScanCodeLoginResponse
-	if err := json.NewDecoder(resp.Body).Decode(&scanCodeResp); err != nil {
-		facade.Errorf("解析扫码登录响应失败: %v", err)
-		return nil, err
-	}
-
-	return &scanCodeResp, nil
-}
-
-// VerifyScanCodeLogin 验证扫码登录
-func (c *Client) VerifyScanCodeLogin(req *ScanCodeVerifyRequest, accessToken string) error {
-	// 构建请求体
-	data, err := json.Marshal(req)
-	if err != nil {
-		facade.Errorf("序列化扫码验证请求失败: %v", err)
-		return err
-	}
-
-	// 创建请求
-	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/user/scan-code-login/verify", c.config.Issuer), bytes.NewBuffer(data))
-	if err != nil {
-		facade.Errorf("创建扫码验证请求失败: %v", err)
-		return err
-	}
-
-	// 添加请求头
-	httpReq.Header.Add("Content-Type", "application/json")
-	httpReq.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		facade.Errorf("扫码验证请求失败: %v", err)
-		return err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("扫码验证失败，状态码: %d", resp.StatusCode)
-		return errors.New("扫码验证失败")
-	}
-
-	return nil
-}
-
-// CheckScanCodeStatus 检查扫码登录状态
-func (c *Client) CheckScanCodeStatus(req *ScanCodeStatusRequest) (*ScanCodeStatusResponse, error) {
-	// 创建请求
-	httpReq, err := http.NewRequest("GET", fmt.Sprintf("%s/user/scan-code-login/status", c.config.Issuer), nil)
-	if err != nil {
-		facade.Errorf("创建扫码状态请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加查询参数
-	query := httpReq.URL.Query()
-	query.Add("code", req.Code)
-	httpReq.URL.RawQuery = query.Encode()
-
-	// 发送请求
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		facade.Errorf("扫码状态请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("扫码状态失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("扫码状态失败")
-	}
-
-	// 解析响应
-	var statusResp ScanCodeStatusResponse
-	if err := json.NewDecoder(resp.Body).Decode(&statusResp); err != nil {
-		facade.Errorf("解析扫码状态响应失败: %v", err)
-		return nil, err
-	}
-
-	return &statusResp, nil
-}
-
-// CompleteScanCodeLogin 完成扫码登录
-func (c *Client) CompleteScanCodeLogin(req *ScanCodeCompleteRequest, accessToken string) (*TokenResponse, error) {
-	// 构建请求体
-	data, err := json.Marshal(req)
-	if err != nil {
-		facade.Errorf("序列化扫码完成请求失败: %v", err)
-		return nil, err
-	}
-
-	// 创建请求
-	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/user/scan-code-login/complete", c.config.Issuer), bytes.NewBuffer(data))
-	if err != nil {
-		facade.Errorf("创建扫码完成请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	httpReq.Header.Add("Content-Type", "application/json")
-	httpReq.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		facade.Errorf("扫码完成请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("扫码完成失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("扫码完成失败")
-	}
-
-	// 解析响应
-	var tokenResp TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		facade.Errorf("解析扫码完成响应失败: %v", err)
-		return nil, err
-	}
-
-	return &tokenResp, nil
-}
-
-// GetAuditLogs 获取审计日志
-func (c *Client) GetAuditLogs(accessToken string, page, size int, eventType, userID, ip, status string, startTime, endTime string) ([]AuditLogEntry, error) {
-	// 创建请求
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/audit/list", c.config.Issuer), nil)
-	if err != nil {
-		facade.Errorf("创建审计日志请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	req.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 添加查询参数
-	query := req.URL.Query()
-	query.Add("page", fmt.Sprintf("%d", page))
-	query.Add("size", fmt.Sprintf("%d", size))
-	if eventType != "" {
-		query.Add("event_type", eventType)
-	}
-	if userID != "" {
-		query.Add("user_id", userID)
-	}
-	if ip != "" {
-		query.Add("ip", ip)
-	}
-	if status != "" {
-		query.Add("status", status)
-	}
-	if startTime != "" {
-		query.Add("start_time", startTime)
-	}
-	if endTime != "" {
-		query.Add("end_time", endTime)
-	}
-	req.URL.RawQuery = query.Encode()
-
-	// 发送请求
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		facade.Errorf("获取审计日志请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取审计日志失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("获取审计日志失败")
-	}
-
-	// 解析响应
-	var logs []AuditLogEntry
-	if err := json.NewDecoder(resp.Body).Decode(&logs); err != nil {
-		facade.Errorf("解析审计日志响应失败: %v", err)
-		return nil, err
-	}
-
-	return logs, nil
-}
-
-// GetSystemStatus 获取系统状态
-func (c *Client) GetSystemStatus(accessToken string) (*SystemStatusResponse, error) {
-	// 创建请求
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/monitor/system/status", c.config.Issuer), nil)
-	if err != nil {
-		facade.Errorf("创建系统状态请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	req.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		facade.Errorf("获取系统状态请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取系统状态失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("获取系统状态失败")
-	}
-
-	// 解析响应
-	var statusResp SystemStatusResponse
-	if err := json.NewDecoder(resp.Body).Decode(&statusResp); err != nil {
-		facade.Errorf("解析系统状态响应失败: %v", err)
-		return nil, err
-	}
-
-	return &statusResp, nil
-}
-
-// GetAuthMetrics 获取认证指标
-func (c *Client) GetAuthMetrics(accessToken string) ([]MetricEntry, error) {
-	// 创建请求
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/monitor/auth/metrics", c.config.Issuer), nil)
-	if err != nil {
-		facade.Errorf("创建认证指标请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	req.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		facade.Errorf("获取认证指标请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取认证指标失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("获取认证指标失败")
-	}
-
-	// 解析响应
-	var metrics []MetricEntry
-	if err := json.NewDecoder(resp.Body).Decode(&metrics); err != nil {
-		facade.Errorf("解析认证指标响应失败: %v", err)
-		return nil, err
-	}
-
-	return metrics, nil
-}
-
-// GetTokenMetrics 获取令牌指标
-func (c *Client) GetTokenMetrics(accessToken string) ([]MetricEntry, error) {
-	// 创建请求
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/monitor/token/metrics", c.config.Issuer), nil)
-	if err != nil {
-		facade.Errorf("创建令牌指标请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	req.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		facade.Errorf("获取令牌指标请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取令牌指标失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("获取令牌指标失败")
-	}
-
-	// 解析响应
-	var metrics []MetricEntry
-	if err := json.NewDecoder(resp.Body).Decode(&metrics); err != nil {
-		facade.Errorf("解析令牌指标响应失败: %v", err)
-		return nil, err
-	}
-
-	return metrics, nil
-}
-
-// GetAnomalyEvents 获取异常事件
-func (c *Client) GetAnomalyEvents(accessToken string, severity string) ([]AnomalyEvent, error) {
-	// 创建请求
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/monitor/anomaly/events", c.config.Issuer), nil)
-	if err != nil {
-		facade.Errorf("创建异常事件请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	req.Header.Add("Authorization", "Bearer "+accessToken)
-
-	// 添加查询参数
-	query := req.URL.Query()
-	if severity != "" {
-		query.Add("severity", severity)
-	}
-	req.URL.RawQuery = query.Encode()
-
-	// 发送请求
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		facade.Errorf("获取异常事件请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("获取异常事件失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("获取异常事件失败")
-	}
-
-	// 解析响应
-	var events []AnomalyEvent
-	if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
-		facade.Errorf("解析异常事件响应失败: %v", err)
-		return nil, err
-	}
-
-	return events, nil
-}
+// 已删除的方法（2026-12-05，甲方按「最小功能拆分」拍板）
+//
+// 这些方法请求的都是 `/user/*` —— 而 LandcSSO 一个 `/user/*` 路由都没有注册过。
+// 用户注册/登录/资料/改密在 LandcUserManager，审计在 LandcPermission，
+// 监控三仓都没实现。留着它们比文档过期更坏：**编译通过、运行 401**，
+// 调用方会先怀疑权限而不是怀疑客户端库。
+//
+//   BiometricLogin / StartScanCodeLogin / VerifyScanCodeLogin /
+//   CheckScanCodeStatus / CompleteScanCodeLogin / GetWechatAuthURL /
+//   GetGitHubAuthURL / GetAlipayAuthURL / GetAuditLogs / GetSystemStatus /
+//   GetAuthMetrics / GetTokenMetrics / GetAnomalyEvents
+//
+// 需要扫码登录、生物识别、第三方授权链接或监控数据时，先在服务端注册端点，
+// 再把这个客户端补回来 —— 顺序不能反。原始实现见 git 历史（本文件 2026-12-05 之前）。
