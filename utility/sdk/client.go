@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
 
+	"github.com/LandcLi/landc-go/api/core"
 	"github.com/LandcLi/landc-go/log/facade"
 )
 
@@ -28,6 +30,97 @@ func NewClient(config *Config) *Client {
 	}
 }
 
+// envelope 是 landc-go 统一的响应封套。
+//
+// SDK 此前直接 `Decode(&TokenResponse)`，解的是**封套**而不是封套里的 data ——
+// 于是即使 HTTP 200，拿到的也是零值（AccessToken 空字符串、Active false），
+// 调用方会以为「登录成功但没令牌」。唯一能用的 GetUserInfo 之所以能用，
+// 恰因为 /auth/userinfo 是 gin 原生 handler、返回裸 JSON、不走封套。
+// 两种响应形状并存本身就是坑，所以这里显式解封套并在注释里说清区别。
+type envelope struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// 成功码直接用框架的常量，不在本仓库再写一遍 10000。
+// 两个原因：一是两边各自定义必然漂（框架改了这个数，SDK 会静默把成功判成失败）；
+// 二是文档契约检查器会把「本仓库定义的码」要求写进文档的错误码表，
+// 而 10000 是框架的码，不该由本仓库宣称。
+//
+// 注意它不是 0 —— 0 表示「未填写」，按 0 判成功会把全部失败当成成功。
+const codeSuccess = int(core.CodeSuccess)
+
+// HTTPError 带状态码与服务端原话。
+//
+// 原来每个方法都只返回 errors.New("交换令牌失败")，服务端说了什么全丢了 ——
+// 排查时只能猜。400 可能是缺字段、可能是字段名不对，必须看见原文。
+type HTTPError struct {
+	Status int
+	Path   string
+	Body   string
+}
+
+func (e *HTTPError) Error() string {
+	body := e.Body
+	if len(body) > 300 {
+		body = body[:300] + "…"
+	}
+	return fmt.Sprintf("POST %s 返回 %d: %s", e.Path, e.Status, body)
+}
+
+// postJSON 发送 JSON 请求并解封套。
+//
+// 为什么必须是 JSON：服务端请求结构体上全是 `json:` 标签，landc-go 的绑定
+// 按 Content-Type 选 binder，`application/x-www-form-urlencoded` 送过去的字段
+// 一个也绑不上，`binding:"required"` 直接 400。此前四个方法都用 PostForm，
+// 对真服务的表现是「token / refresh / introspect / logout 全部 400」，
+// 而单测里用假服务端按 SDK 自己的写法收，所以一直绿。
+func (c *Client) postJSON(path string, in any, out any, bearer string) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, c.config.Issuer+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		facade.Errorf("%s 请求失败: %v", path, err)
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		facade.Errorf("%s 失败，状态码: %d", path, resp.StatusCode)
+		return &HTTPError{Status: resp.StatusCode, Path: path, Body: string(raw)}
+	}
+
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("解封套失败: %w（原文: %.200s）", err, raw)
+	}
+	if env.Code != codeSuccess {
+		return fmt.Errorf("POST %s 业务错误 code=%d: %s", path, env.Code, env.Message)
+	}
+	if out != nil && len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, out); err != nil {
+			return fmt.Errorf("解析 %s 的 data 失败: %w", path, err)
+		}
+	}
+	return nil
+}
+
 // GetAuthorizationURL 获取授权URL
 func (c *Client) GetAuthorizationURL(state string) string {
 	params := url.Values{}
@@ -42,101 +135,47 @@ func (c *Client) GetAuthorizationURL(state string) string {
 
 // ExchangeToken 交换令牌
 func (c *Client) ExchangeToken(code string) (*TokenResponse, error) {
-	// 构建请求体
-	data := url.Values{}
-	data.Add("grant_type", "authorization_code")
-	data.Add("code", code)
-	data.Add("client_id", c.config.ClientID)
-	data.Add("client_secret", c.config.ClientSecret)
-	data.Add("redirect_uri", c.config.RedirectURI)
-
-	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/token", c.config.Issuer), data)
-	if err != nil {
-		facade.Errorf("交换令牌请求失败: %v", err)
+	in := map[string]string{
+		"grant_type":    "authorization_code",
+		"code":          code,
+		"client_id":     c.config.ClientID,
+		"client_secret": c.config.ClientSecret,
+		"redirect_uri":  c.config.RedirectURI,
+	}
+	var out TokenResponse
+	if err := c.postJSON("/auth/token", in, &out, ""); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("交换令牌失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("交换令牌失败")
-	}
-
-	// 解析响应
-	var tokenResp TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		facade.Errorf("解析令牌响应失败: %v", err)
-		return nil, err
-	}
-
-	return &tokenResp, nil
+	return &out, nil
 }
 
 // RefreshToken 刷新令牌
 func (c *Client) RefreshToken(refreshToken string) (*TokenResponse, error) {
-	// 构建请求体
-	data := url.Values{}
-	data.Add("grant_type", "refresh_token")
-	data.Add("refresh_token", refreshToken)
-	data.Add("client_id", c.config.ClientID)
-	data.Add("client_secret", c.config.ClientSecret)
-
-	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/token", c.config.Issuer), data)
-	if err != nil {
-		facade.Errorf("刷新令牌请求失败: %v", err)
+	in := map[string]string{
+		"grant_type":    "refresh_token",
+		"refresh_token": refreshToken,
+		"client_id":     c.config.ClientID,
+		"client_secret": c.config.ClientSecret,
+	}
+	var out TokenResponse
+	if err := c.postJSON("/auth/token", in, &out, ""); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("刷新令牌失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("刷新令牌失败")
-	}
-
-	// 解析响应
-	var tokenResp TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		facade.Errorf("解析令牌响应失败: %v", err)
-		return nil, err
-	}
-
-	return &tokenResp, nil
+	return &out, nil
 }
 
 // IntrospectToken 验证令牌
 func (c *Client) IntrospectToken(token string) (*IntrospectResponse, error) {
-	// 构建请求体
-	data := url.Values{}
-	data.Add("token", token)
-	data.Add("client_id", c.config.ClientID)
-	data.Add("client_secret", c.config.ClientSecret)
-
-	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/introspect", c.config.Issuer), data)
-	if err != nil {
-		facade.Errorf("验证令牌请求失败: %v", err)
+	in := map[string]string{
+		"token":         token,
+		"client_id":     c.config.ClientID,
+		"client_secret": c.config.ClientSecret,
+	}
+	var out IntrospectResponse
+	if err := c.postJSON("/auth/introspect", in, &out, ""); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("验证令牌失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("验证令牌失败")
-	}
-
-	// 解析响应
-	var introspectResp IntrospectResponse
-	if err := json.NewDecoder(resp.Body).Decode(&introspectResp); err != nil {
-		facade.Errorf("解析验证响应失败: %v", err)
-		return nil, err
-	}
-
-	return &introspectResp, nil
+	return &out, nil
 }
 
 // GetUserInfo 获取用户信息
@@ -177,72 +216,28 @@ func (c *Client) GetUserInfo(accessToken string) (*UserInfoResponse, error) {
 
 // Logout 登出
 func (c *Client) Logout(accessToken string) error {
-	// 构建请求体
-	data := url.Values{}
-	data.Add("token", accessToken)
-
-	// 发送请求
-	resp, err := c.httpClient.PostForm(fmt.Sprintf("%s/auth/logout", c.config.Issuer), data)
-	if err != nil {
-		facade.Errorf("登出请求失败: %v", err)
-		return err
+	in := map[string]string{
+		"token":     accessToken,
+		"client_id": c.config.ClientID,
 	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("登出失败，状态码: %d", resp.StatusCode)
-		return errors.New("登出失败")
-	}
-
-	return nil
+	// `/auth/logout` 不在中间件的免鉴权白名单里 —— 服务端要求「先认证，再登出」，
+	// body 里的 token 是要作废的那一个。此前不带 Authorization 头，对真服务恒 401。
+	return c.postJSON("/auth/logout", in, nil, accessToken)
 }
 
-// ThirdPartyLogin 第三方登录
-func (c *Client) ThirdPartyLogin(req *ThirdPartyLoginRequest) (*TokenResponse, error) {
-	// 构建请求体
-	data, err := json.Marshal(req)
-	if err != nil {
-		facade.Errorf("序列化第三方登录请求失败: %v", err)
-		return nil, err
-	}
+// ThirdPartyLogin 已删除（2026-12-05）
+//
+// 它和服务端的 `/auth/third-party-login` 不是同一件事：
+//   - SDK 的语义是「拿 provider 的 code 换令牌」，请求体 {provider, code, state}，
+//     返回 TokenResponse；
+//   - 服务端该端点语义是「生成第三方授权 URL」，请求体 {provider, redirect_uri, state,
+//     scope, params}，返回 {auth_url, state}，且 redirect_uri 是必填。
+//
+// 共同点只有路径。对真服务必然 400（缺 redirect_uri），而 SDK 又把错误解成
+// 「第三方登录失败」四个字，看不出缺字段。第三方登录这一整条链（四个 provider
+// 的 app_id 全是占位符）从未验过，本轮不补实现 —— 需要时按服务端真实契约重写，
+// 而不是把这两个不同语义硬拼在一起。
 
-	// 创建请求
-	httpReq, err := http.NewRequest("POST", fmt.Sprintf("%s/auth/third-party-login", c.config.Issuer), bytes.NewBuffer(data))
-	if err != nil {
-		facade.Errorf("创建第三方登录请求失败: %v", err)
-		return nil, err
-	}
-
-	// 添加请求头
-	httpReq.Header.Add("Content-Type", "application/json")
-	httpReq.Header.Add("X-Client-ID", c.config.ClientID)
-
-	// 发送请求
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		facade.Errorf("第三方登录请求失败: %v", err)
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态
-	if resp.StatusCode != http.StatusOK {
-		facade.Errorf("第三方登录失败，状态码: %d", resp.StatusCode)
-		return nil, errors.New("第三方登录失败")
-	}
-
-	// 解析响应
-	var tokenResp TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		facade.Errorf("解析第三方登录响应失败: %v", err)
-		return nil, err
-	}
-
-	return &tokenResp, nil
-}
-
-// BiometricLogin 生物识别登录
 // 已删除的方法（2026-12-05，甲方按「最小功能拆分」拍板）
 //
 // 这些方法请求的都是 `/user/*` —— 而 LandcSSO 一个 `/user/*` 路由都没有注册过。
