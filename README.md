@@ -153,6 +153,36 @@ return server.RunWithContext(ctx)
 
 ## 使用示例
 
+### 0. 先看 `is_tmp`：登录返回的未必是可用的令牌
+
+**密码 / 验证码登录在「新设备」上返回的是临时令牌**，不是正式 `access_token`：
+
+```json
+{"code":10000,"data":{"access_token":"eyJ...","is_tmp":true,"expires_in":1800,"token_type":"Bearer"}}
+```
+
+临时令牌的特征（解 JWT 可见）：`token_type = "temp"`、`scope = "temp"`，且**不会写入 `tokens` 表，
+因此 `/auth/introspect` 对它恒返回 `active:false`**。用它去调任何下游（例如 LandcPermission
+的签票 / 管理接口）都会得到 `40100 令牌无效`。
+
+正确做法是**先换正式令牌**：
+
+```http
+POST /auth/exchange-temp-token
+Content-Type: application/json
+
+{"temp_token": "<登录返回的 access_token>"}
+```
+
+响应里的 `access_token` 才是正式令牌（`scope` 有真实值、会入库、可自省）。
+
+> 实测（2026-12-05，本机）：用 8 个全新 `X-Device-Fingerprint` 登录，**8/8 都返回 `is_tmp:true`**；
+> 换正式令牌后 `tokens` 表 +1 行、自省 `active:true`。所以「登录 200 → 立刻 401」的头号原因是
+> 漏了这一步，不是鉴权坏了。
+>
+> 设备指纹从哪来：登录请求头 `X-Device-Fingerprint`。同一个指纹第二次登录起会被记为可信设备，
+> 不再返回临时令牌（信任记录在 LandcUserManager 的 `trusted_device` 表）。
+
 ### 1. 授权码模式（Web应用）
 
 1. **重定向到授权端点**：
@@ -240,44 +270,58 @@ grant_type=client_credentials&client_id=test-client&client_secret=test-secret&sc
 
 ### 4. 验证码登录
 
-1. **发送验证码**：
+> **端点在哪**：SSO **不提供**发验证码接口 —— 它在 LandcUserManager（`POST /api/common/send-verify-code`）。
+> SSO 只负责「拿验证码换令牌」。此前本文写的两个以 `user/` 开头的端点（send-verify-code、
+> verify-code-login）在代码里都不存在（2026-12-05 用 `check-doc-contract.py` 在 SSO 仓库实跑抓出来的）。
+
+1. **发送验证码**（调 LandcUserManager）：
 
 ```http
-POST /user/send-verify-code
+POST {LUM}/api/common/send-verify-code
 Content-Type: application/json
 
 {
-  "email": "user@example.com",
-  "phone": "13800138000",
+  "identifier": "user@example.com",
+  "verifyType": "EMAIL",
   "action": "login"
 }
 ```
 
-2. **验证码登录**：
+2. **验证码登录**（调 SSO）：
 
 ```http
-POST /user/verify-code-login
+POST /auth/login
 Content-Type: application/json
 
 {
-  "email": "user@example.com",
-  "phone": "13800138000",
-  "verifyCode": "123456"
+  "identifier": "user@example.com",
+  "verifyCode": "123456",
+  "verifyType": "EMAIL",
+  "authType": "VERIFY_CODE"
 }
 ```
 
 ### 5. 第三方登录
 
+这条链路是**两步**：先拿授权 URL，用户跳过去授权，再由回调端点换令牌。
+注意 `/auth/third-party-login` 返回的是 `auth_url`，**不是**令牌 —— 它不接收第三方 `code`。
+
+1. **取授权 URL**：
+
 ```http
-POST /user/third-party-login
+POST /auth/third-party-login
 Content-Type: application/json
 
 {
   "provider": "github",
-  "code": "github_authorization_code",
-  "state": "123456"
+  "redirect_uri": "http://localhost:3000/callback"
 }
 ```
+
+响应：`{"data":{"auth_url":"https://github.com/login/oauth/authorize?...","state":"..."}}`
+
+2. **用户授权后回调**：第三方带 `code` 与 `state` 重定向到
+   `GET /auth/callback/:provider`，由 SSO 完成换令牌。`state` 必须原样带回（CSRF 防护）。
 
 ### 6. 登出
 

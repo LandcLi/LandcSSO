@@ -56,6 +56,13 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # README 的端点/方法/错误码/字段名必须与代码一致。
+      # 2026-12-05 在 SSO 上实跑抓出 3 个「照抄必错」的端点（/user/send-verify-code、
+      # /user/verify-code-login、/user/third-party-login 全都不存在）。要读 landc-go 的
+      # 错误码常量，所以必须排在上面的 go mod download 之后。
+      - name: Doc contract
+        run: python3 tooling/check-doc-contract.py
+
       - name: Build
         env:
           CGO_ENABLED: "0"
