@@ -35,5 +35,18 @@ func RegisterDefaultRoutes(server *web.Server) error {
 	engine.GET("/auth/jwks", authcontroller.JWKSHandler)
 	engine.GET("/auth/userinfo", authcontroller.UserInfoHandler)
 
+	// --- OIDC 浏览器授权分支（标准 RP 走这条）---
+	//
+	// 与 POST /auth/authorize 是**同一个语义的两种入站方式**，身份来源不同：
+	//   POST  带 Bearer，返回 JSON（供已有会话的前端/后端直调）
+	//   GET   带 Cookie，302 跳转（供浏览器；Grafana / GitLab / ArgoCD 走这条）
+	//
+	// 之前只有 POST，而 discovery 声明的 authorization_endpoint 是给浏览器用的 URL
+	// —— 声明了却 404，任何标准 OIDC 客户端接入的第一步就断。
+	engine.GET("/auth/authorize", authcontroller.BrowserAuthorizeHandler)
+	engine.GET("/auth/login", authcontroller.LoginPageHandler)
+	engine.POST("/auth/browser-login", authcontroller.BrowserLoginHandler)
+	engine.GET("/auth/browser-logout", authcontroller.BrowserLogoutHandler)
+
 	return nil
 }

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net/http"
 	"strings"
 
 	authApi "github.com/LandcLi/LandcSSO/api/auth"
@@ -30,9 +31,25 @@ var publicPrefixes = []string{
 	// 调用时机在改密流程之中 —— 用户手里的令牌正在作废，不能拿它鉴权。
 	// 跳过本中间件不等于不鉴权：控制器第一行校验 X-Service-Key（未配置即 401）。
 	"/auth/revoke-user-tokens",
+	// 浏览器登录表单提交：提交时**必然还没有令牌**（要登录才会有），
+	// 只能靠用户名密码自证。与 POST /auth/login 是同一条业务路径的两种入站方式。
+	"/auth/browser-login",
 }
 
-func isPublicPath(path string) bool {
+// publicGetOnly 只在 GET 时免鉴权。同一路径的其它方法**仍然要 Bearer**。
+//
+// `/auth/authorize` 就是这种双形态：GET 是浏览器跳转（身份来自 Cookie），
+// POST 是后端直调（身份来自 Bearer）。按路径一律放行会把 POST 也变成免鉴权，
+// 那等于让任何人指定 client_id 就能换出授权码。
+var publicGetOnly = map[string]bool{
+	"/auth/authorize":      true,
+	"/auth/browser-logout": true,
+}
+
+func isPublicPath(method, path string) bool {
+	if method == http.MethodGet && publicGetOnly[path] {
+		return true
+	}
 	for _, prefix := range publicPrefixes {
 		if strings.HasPrefix(path, prefix) {
 			return true
@@ -46,7 +63,7 @@ func isPublicPath(path string) bool {
 func AuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Skip auth check for public endpoints
-		if isPublicPath(c.Request.URL.Path) {
+		if isPublicPath(c.Request.Method, c.Request.URL.Path) {
 			c.Next()
 			return
 		}

@@ -192,15 +192,17 @@ Content-Type: application/json
 > 设备指纹从哪来：登录请求头 `X-Device-Fingerprint`。同一个指纹第二次登录起会被记为可信设备，
 > 不再返回临时令牌（信任记录在 LandcUserManager 的 `trusted_device` 表）。
 
-### 1. 授权码模式（**后端直调**，不是浏览器跳转）
+### 1. 授权码模式（同一路径的两种入站方式）
 
-> 本服务的授权端点与 RFC 6749 不同：**POST + Bearer，返回 JSON**。
-> 没有登录页、没有同意页，服务端也**不会自己 302**。
-> OIDC discovery 里的 `authorization_endpoint` 声明的是 `issuer + /auth/authorize`，
-> 标准客户端（Grafana / GitLab / ArgoCD）把它交给浏览器做 GET 会得到 **404** ——
-> 要做标准 RP 接入，必须先补 GET 路由，这项能力目前没有。
-> 本文此前写的是「GET + 302 + 点授权按钮」，那是照规范抄的流程，服务端从来没实现过
-> （2026-12-05 带票实测：GET 404、POST 200）。
+`/auth/authorize` 有两条路，**身份来源不同，别混用**：
+
+| | 方法 | 凭证 | 响应 | 谁用 |
+|---|---|---|---|---|
+| 后端直调 | `POST` | `Authorization: Bearer` | JSON（code + 拼好的 redirect_uri） | 前端 / 移动端 / 服务端 |
+| 浏览器跳转 | `GET` | `landc_sso_session` Cookie | `302` 回 `redirect_uri` | **标准 OIDC 客户端**（Grafana / GitLab / ArgoCD / Keycloak 联邦） |
+
+两条路最终都拿到同一个东西：一次性的授权码。下面先讲 POST（后端直调），
+再讲 GET（标准 RP）；`docs/api.md` 1.1 有完整参数表与错误矩阵。
 
 1. **先登录拿令牌**（新设备首次登录可能返回 `is_tmp:true` 的临时令牌，
    需按上一节换正式令牌）：
@@ -273,6 +275,36 @@ Authorization: Bearer access_token
 > 换令牌后调 `/auth/userinfo` 取用户信息，不要期待 ID Token 里的 claims。
 > `/.well-known/openid-configuration` 如实声明了这一点（`response_types_supported`
 > 只有 `code`）。
+
+### 1b. 浏览器接入（标准 OIDC 客户端）
+
+接 Grafana / GitLab / ArgoCD 这类客户端时，只需要填三样：
+`issuer`（如 `https://sso.example.com`）、`client_id`、`client_secret`。
+它们会自己拉 `/.well-known/openid-configuration`，然后：
+
+```
+1. 浏览器 GET /auth/authorize?client_id=…&redirect_uri=…&response_type=code&state=…
+2. 没有会话 → 302 到 /auth/login?next=<原授权 URL>，用户登录
+3. 登录成功 → 302 回第 1 步的 URL（带着新会话 Cookie）
+4. 有会话 → 302 到 redirect_uri?code=…&state=…
+5. 客户端 `POST /auth/token` 换令牌
+6. 客户端 `GET /auth/userinfo` 取档案
+```
+
+几个必须知道的点：
+
+- **没有同意页**（自动同意）。本系统是单用户、单租户、内部 RP，同意页只多一次点击。
+  接第三方 RP 前必须补，并记录每个用户对每个 client 的 scope 授权。
+- **会话 Cookie**：`landc_sso_session`，`HttpOnly` + `SameSite=Lax` + `Path=/`，
+  有效期等于 `jwt.accessTokenExpiry`。里面存的就是 `access_token`，所以
+  **注销 / 改密后浏览器会话立刻失效**（复用 `ValidateToken` 那一条收口）。
+- **`Secure` 按请求判断**：TLS 直连或 `X-Forwarded-Proto: https` 才加。
+  反向代理（nginx / traefik）**必须透传这个头**，否则 Cookie 不带 `Secure`，
+  降级到 http 就能被截。
+- **`redirect_uri` 必须逐字一致**（不做前缀匹配）。未注册时本地回 `400`、**不重定向** ——
+  这是开放重定向的防线。
+- **本服务不签 `id_token`**：只给 `access_token` / `refresh_token` + `/auth/userinfo`。
+  有些客户端强制要求 ID Token（比如 GitLab 的 OIDC 登录），这类接不了，需要另加签发。
 
 ### 2. 刷新令牌模式
 

@@ -30,27 +30,19 @@
 ### 1.1 授权端点
 
 - **URL**: `/auth/authorize`
-- **方法**: POST
-- **鉴权**: **必须**带 `Authorization: Bearer <access_token>`（已登录用户的令牌）
+- **方法**: 两种，**同一条路径、两种入站方式，身份来源不同**
+  - `POST` —— 后端直调（Bearer 令牌），返回 JSON
+  - `GET` —— 浏览器跳转（Cookie 会话），`302` 回 `redirect_uri`，**标准 OIDC 客户端走这条**
 - **描述**: 为已登录用户签发一次性授权码
 
-> **这不是 RFC 6749 的浏览器授权端点，接入前必须知道差别。**
->
-> | | 本服务 | 标准 authorization endpoint |
-> |---|---|---|
-> | 方法 | `POST` | `GET`（浏览器跳转） |
-> | 凭证 | Bearer 令牌 | 会话 Cookie / 登录页 |
-> | 响应 | JSON（`redirect_uri` + `code` + `state`） | `302` 到 `redirect_uri` |
-> | 交互 | 无（后端直调） | 登录页、同意页 |
->
-> OIDC discovery 的 `authorization_endpoint` 声明的是 `issuer + /auth/authorize`，
-> 标准客户端（Grafana / GitLab / ArgoCD）会把它交给浏览器做 GET 跳转 ——
-> 落到本服务是 **404**（本服务只注册了 POST）。要做标准 RP 接入，必须先补
-> GET 路由（含登录态判定与 302），这项能力目前没有，见 `03-now` 的洞表。
->
-> 本文档此前把这里写成「GET、302、未登录显示登录页、用户同意授权」，
-> 那是照 RFC 抄的流程图，服务端从来没有这些行为 —— 2026-12-05 对着真服务
-> 逐条核过（GET 带票 404、POST 带票 200），在此更正。
+**怎么选**：前端/移动端已有令牌、要拿 code 去做「前端自己管会话」的，用 POST；
+接 Grafana / GitLab / ArgoCD / Keycloak 联邦这类标准 RP，用 GET —— 它们只会把
+`authorization_endpoint` 交给浏览器。
+
+#### 1.1.1 POST 分支（后端直调）
+
+**鉴权**：**必须**带 `Authorization: Bearer <access_token>`（已登录用户的令牌）。
+未带 → 中间件直接 401。
 
 **请求体**（`application/json`；表单编码不会被绑定，会因 `binding:"required"` 直接 400）:
 
@@ -61,7 +53,7 @@
 | response_type | string | 是 | 固定 `code`，别的值直接拒 |
 | state | string | 是 | CSRF 防伪随机串，原样回传（RFC 6749 §10.12） |
 | scope | string | 否 | 请求的权限范围 |
-| nonce | string | 否 | 写进 ID Token 的防重放值 |
+| nonce | string | 否 | 防重放值（本服务不签 ID Token，暂不落进令牌） |
 | code_challenge | string | 否 | PKCE 代码挑战 |
 | code_challenge_method | string | 否 | `S256` 或 `plain` |
 
@@ -79,21 +71,74 @@
 }
 ```
 
-服务端**不会**自己跳转：`redirect_uri` 只是拼好返回，跳不跳由调用方决定。
+POST 分支**不会**自己跳转：`redirect_uri` 只是拼好返回，跳不跳由调用方决定。
 
-**真实逻辑**（`internal/controller/auth/auth.go` 的 `Authorize`）:
+#### 1.1.2 GET 分支（浏览器 / 标准 RP）
 
-1. `response_type` 不是 `code` → 拒；`state` 为空 → 拒
-2. `client_id` 不存在 / 客户端被禁用 → 拒
-3. `redirect_uri` 不在该客户端注册列表内 → 拒（严格相等，不做前缀匹配）
-4. 从 context 取当前用户（未带票由中间件拦成 401）
-5. 生成一次性授权码（用一次即作废，过期时间见服务端配置）
-6. 返回 `code` 与拼好的 `redirect_uri`
+浏览器跳转过去即可，参数走查询串，**不需要也不接受 Bearer**：
 
-**错误响应**：参数类错误目前有两种形态 —— 授权码校验错误已规范成 `400` +
-具体原因（`ValidateAuthorizationCode` 用 `core.NewError(core.ErrorCodeBadRequest, ...)`），
-而本节 1–3 步的校验仍是普通 `errors.New`，框架会回 `500` + `internal server error`
-（丢失具体原因）。这是已知缺口，见 `03-now`。
+```http
+GET /auth/authorize?client_id=landc-sso-demo
+    &redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback
+    &response_type=code&state=xyz&scope=openid
+```
+
+三种结局：
+
+| 情形 | 响应 |
+|---|---|
+| 有会话（Cookie 有效） | `302` 到 `redirect_uri?code=<code>&state=<state>` |
+| 无会话 / 会话失效 | `302` 到 `/auth/login?next=<原授权 URL>` |
+| 参数错误（`response_type` 非 `code`、缺 `state`） | `302` 到 `redirect_uri?error=...&error_description=...&state=...` |
+
+**两种错误必须分清，这是安全边界**：
+
+- `client_id` 未知、客户端被禁用、`redirect_uri` 未注册 → **本地 `400` HTML，绝不重定向**。
+  未经验证的地址若被 302，就是一个开放重定向：攻击者构造
+  `?redirect_uri=https://evil.example` 就能把授权码送去别处。
+- 上述三项**通过之后**的参数错误 → 按 RFC 6749 §4.1.2.1 重定向回 `redirect_uri` 带 `error`。
+
+**会话从哪来**：`POST /auth/browser-login`（表单提交）成功后在 `landc_sso_session`
+Cookie 里写入 `access_token`（`HttpOnly`、`SameSite=Lax`、`Path=/`、有效期 = `jwt.accessTokenExpiry`）。
+`Secure` 按请求是否 HTTPS 自动判断（TLS 或 `X-Forwarded-Proto: https`），
+**反代部署必须透传这个头**，否则 Cookie 不带 Secure。
+
+由于会话里存的就是 access_token，`ValidateToken` 那一套（签名/过期/撤销/账号状态）
+对它同样生效 —— **注销或改密后，浏览器会话立刻失效**，不需要另写一套判断。
+
+**没有同意页**（自动同意）：本系统是单用户、单租户、内部 RP，同意页只多一次点击。
+将来接第三方 RP 时必须补上，并记录每个用户对每个 client 的 scope 授权。
+
+**登录页**：`GET /auth/login?next=<站内路径>` 返回一个不引任何外部资源的表单页
+（授权页是凭据入口，引 CDN 等于把「谁在什么时候登录」告诉第三方）。
+`next` 只接受站内相对路径，绝对 URL / `//host` / `/\host` / 带换行的值一律回落 `/`。
+
+**登出**：`GET /auth/browser-logout` 清本地 Cookie 并回登录页。它**只清本机会话**，
+不调服务端注销 —— 浏览器登出不该把其它设备一起踢下线；要作废令牌本身用
+`POST /auth/logout`（带 Bearer）。
+
+**真实逻辑**（`internal/controller/auth/browser.go` 的 `BrowserAuthorizeHandler`）:
+
+1. 校验 `client_id` / 客户端状态 / `redirect_uri` 是否注册 —— 失败直接 400，不重定向
+2. 校验 `response_type == code`、`state` 非空 —— 失败重定向回 `redirect_uri` 带 `error`
+3. 从 Cookie 取会话并 `ValidateToken`；无会话 → 跳登录页（保留完整原 URL 到 `next`）
+4. 生成一次性授权码（用一次即作废）
+5. `302` 到 `redirect_uri`，带上 `code` 与 `state`
+
+#### 1.1.3 错误响应
+
+| 场景 | 状态码 | 形态 |
+|---|---|---|
+| 授权码无效 / 已使用 / 已过期 / client 不匹配 / redirect 不匹配 / PKCE 失败 | `400` | `{"code":40000,"message":"授权码不存在",...}` |
+| GET 分支的客户端或 `redirect_uri` 非法 | `400` | HTML 错误页（不重定向） |
+| GET 分支的参数错误（`response_type` / `state`） | `302` | 回 `redirect_uri`，带 `error=invalid_request` 等 |
+| POST 分支的参数校验（`response_type` / `state` / 客户端禁用 / `redirect_uri` 未注册） | `500` ⚠️ | `internal server error`，**原因丢失** |
+
+最后一行是**已知缺口**：那四处仍是普通 `errors.New`，框架把它当未知错误回 500。
+与「授权码校验」同类，后者已规范成 400；前者没改，因为再往下就是「框架封套
+`{code,message}` vs OAuth 的 `{error,error_description}`」两套错误格式的选择，
+不是一处替换能了结的。GET 分支（浏览器）不受影响：它用 400 HTML 与 302 两种形态，
+不走封套。
 
 ### 1.2 令牌端点
 

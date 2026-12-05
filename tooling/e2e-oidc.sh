@@ -171,20 +171,102 @@ AT="$(curl -s --max-time 8 -X POST "$BASE/auth/login" -H 'Content-Type: applicat
 check "影子端点 /getjwks 已消失（带票应 404）" "404" \
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H "Authorization: Bearer $AT" "$BASE/getjwks")"
 
-# ---------------------------------------------------------------- 授权端点的方法
+# ---------------------------------------------------------------- 浏览器授权分支
 #
-# discovery 声明的 authorization_endpoint 是一个 URL，标准 OIDC 客户端会把它
-# 交给浏览器做 302 跳转（GET）。本服务只注册了 POST（前端拿令牌换授权码）。
-# 这条**不是**回归，是产品边界 —— 记成 GAP 而不是 FAIL，但要印出来。
-GET_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-  -H "Authorization: Bearer $AT" \
-  "$BASE/auth/authorize?client_id=landc-sso-demo&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcallback&response_type=code&state=x")"
-if [ "$GET_CODE" = "404" ] || [ "$GET_CODE" = "405" ]; then
-  gap "GET \${authorization_endpoint} 不可用（$GET_CODE）" \
-      "标准 OIDC 客户端（Grafana/GitLab/ArgoCD）拉到 discovery 后会直接跳这里；本服务是 POST + Bearer 语义。接标准 RP 前必须补 GET 路由"
+# 这一段模拟**标准 OIDC 客户端**的行为：浏览器跳转、Cookie 会话、302 回调。
+# 之前 discovery 声明的 authorization_endpoint 打不开（GET 404），这段就是补丁的判据。
+
+urlenc() { python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
+
+JAR="$W/cookies.txt"
+REDIRECT="http://localhost:3000/callback"
+AUTHZ_PATH="/auth/authorize?client_id=landc-sso-demo&redirect_uri=$(urlenc "$REDIRECT")&response_type=code&state=browser-state&scope=openid"
+
+# 0) 未注册的 redirect_uri：必须 400 且**不能**带 Location
+#    这一条是开放重定向的防线：redirect_uri 未经验证就被 302，授权码会送到攻击者那里。
+OUT="$W/logs/badredirect.txt"
+CODE="$(curl -s -o "$OUT" -D "$W/logs/badredirect.h" -w '%{http_code}' --max-time 5 \
+  "$BASE/auth/authorize?client_id=landc-sso-demo&redirect_uri=$(urlenc 'https://evil.example/cb')&response_type=code&state=x")"
+check "未注册 redirect_uri 被拒（400）" "400" "$CODE"
+if grep -qi '^location:' "$W/logs/badredirect.h"; then
+  fail "未注册 redirect_uri 竟然被重定向了" "$(grep -i '^location:' "$W/logs/badredirect.h")"
 else
-  pass "GET authorization_endpoint 可用（$GET_CODE）"
+  pass "未注册 redirect_uri 不重定向（防开放重定向）"
 fi
+
+# 1) 未登录：302 到登录页，next 指回授权 URL
+LOC="$(curl -s -c "$JAR" -o /dev/null -w '%{redirect_url}' --max-time 5 "$BASE$AUTHZ_PATH")"
+case "$LOC" in
+  "$BASE/auth/login?next="*) pass "未登录 GET /auth/authorize 跳登录页" ;;
+  *) fail "未登录应跳登录页" "实际 302 到：$LOC" ;;
+esac
+
+# 2) 缺 state：redirect_uri 已验证，按 RFC 回 error=invalid_request
+LOC="$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 5 \
+  "$BASE/auth/authorize?client_id=landc-sso-demo&redirect_uri=$(urlenc "$REDIRECT")&response_type=code")"
+case "$LOC" in
+  "$REDIRECT?error=invalid_request"*) pass "缺 state 回 invalid_request（错在参数不在地址）" ;;
+  *) fail "缺 state 应回 invalid_request" "实际：$LOC" ;;
+esac
+
+# 3) 登录表单提交 → 302 回 next
+LOC="$(curl -s -c "$JAR" -b "$JAR" -o /dev/null -w '%{redirect_url}' --max-time 8 \
+  -X POST "$BASE/auth/browser-login" \
+  --data-urlencode "username=$USER_NAME" --data-urlencode "password=$USER_PASS" \
+  --data-urlencode "next=$AUTHZ_PATH")"
+if [ "$LOC" = "$BASE$AUTHZ_PATH" ]; then
+  pass "表单登录成功并跳回授权 URL"
+else
+  fail "表单登录未跳回 next" "实际：$LOC"
+fi
+if grep -q 'landc_sso_session' "$JAR"; then
+  if grep -q 'landc_sso_session.*#[Hh]ttp[Oo]nly' "$JAR" || grep -qi 'HttpOnly' "$JAR"; then
+    pass "会话 Cookie 带 HttpOnly"
+  else
+    # curl 的 jar 格式里 HttpOnly 前缀是 #HttpOnly_，抓不到就单独看 Set-Cookie 头
+    HEAD="$(curl -s -c /dev/null -o /dev/null -D - -X POST "$BASE/auth/browser-login" \
+      --data-urlencode "username=$USER_NAME" --data-urlencode "password=$USER_PASS" \
+      --data-urlencode "next=/" --max-time 8 | grep -i '^set-cookie:')"
+    case "$HEAD" in
+      *HttpOnly*) pass "会话 Cookie 带 HttpOnly" ;;
+      *) fail "会话 Cookie 缺 HttpOnly" "$HEAD" ;;
+    esac
+  fi
+else
+  fail "登录后没有拿到会话 Cookie" "见 $JAR"
+fi
+
+# 4) 已登录再访问授权 URL → 302 到 redirect_uri 且带 code
+LOC="$(curl -s -b "$JAR" -o /dev/null -w '%{redirect_url}' --max-time 5 "$BASE$AUTHZ_PATH")"
+case "$LOC" in
+  "$REDIRECT?code="*"&state=browser-state"*|"$REDIRECT?state=browser-state&code="*)
+    pass "已登录 GET /auth/authorize 302 回 redirect_uri 带 code 与 state" ;;
+  *) fail "已登录未 302 回调" "实际：$LOC" ;;
+esac
+
+# 5) 用这个 code 换令牌（标准 RP 的最后一步）
+BCODE="$(printf '%s' "$LOC" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')"
+if [ -n "$BCODE" ]; then
+  TOKR="$(curl -s --max-time 8 -X POST "$BASE/auth/token" -H 'Content-Type: application/json' \
+    -d "{\"grant_type\":\"authorization_code\",\"code\":\"$BCODE\",\"client_id\":\"landc-sso-demo\",\"client_secret\":\"landc-sso-demo-secret\",\"redirect_uri\":\"$REDIRECT\"}")"
+  if [ -n "$(printf '%s' "$TOKR" | jget "d['data']['access_token']" 2>/dev/null)" ]; then
+    pass "浏览器流程拿到的 code 能换出令牌（标准 RP 全链路成立）"
+  else
+    fail "浏览器流程的 code 换不到令牌" "$TOKR"
+  fi
+else
+  fail "回调地址里取不到 code" "$LOC"
+fi
+
+# 6) 登出后会话失效
+curl -s -b "$JAR" -c "$JAR" -o /dev/null --max-time 5 "$BASE/auth/browser-logout"
+CODE="$(curl -s -b "$JAR" -o /dev/null -w '%{http_code}' --max-time 5 "$BASE$AUTHZ_PATH")"
+# 清掉 Cookie 后再访问：应重新跳登录页（302），不是直接发 code
+LOC="$(curl -s -b "$JAR" -o /dev/null -w '%{redirect_url}' --max-time 5 "$BASE$AUTHZ_PATH")"
+case "$LOC" in
+  "$BASE/auth/login?next="*) pass "登出后会话失效，重新要求登录" ;;
+  *) fail "登出后仍能拿到授权码" "status=$CODE 实际跳转：$LOC" ;;
+esac
 
 # ---------------------------------------------------------------- SDK 真链路
 
