@@ -413,12 +413,6 @@ func (c *authController) Token(ctx context.Context, req *v1.TokenRequest) (*v1.T
 	}
 }
 
-func (c *authController) GetJWKS(ctx context.Context) (*v1.JWKSResponse, error) {
-	// 调用认证服务获取JWKS
-	return service.GetAuthService().GetJWKS(ctx)
-}
-
-// isRedirectURIRegistered 检查 redirectURI 是否在客户端注册的重定向 URI 列表中
 func isRedirectURIRegistered(registeredURIsJSON, redirectURI string) bool {
 	if registeredURIsJSON == "" || redirectURI == "" {
 		return false

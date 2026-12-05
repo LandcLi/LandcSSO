@@ -192,38 +192,55 @@ Content-Type: application/json
 > 设备指纹从哪来：登录请求头 `X-Device-Fingerprint`。同一个指纹第二次登录起会被记为可信设备，
 > 不再返回临时令牌（信任记录在 LandcUserManager 的 `trusted_device` 表）。
 
-### 1. 授权码模式（Web应用）
+### 1. 授权码模式（**后端直调**，不是浏览器跳转）
 
-1. **重定向到授权端点**：
+> 本服务的授权端点与 RFC 6749 不同：**POST + Bearer，返回 JSON**。
+> 没有登录页、没有同意页，服务端也**不会自己 302**。
+> OIDC discovery 里的 `authorization_endpoint` 声明的是 `issuer + /auth/authorize`，
+> 标准客户端（Grafana / GitLab / ArgoCD）把它交给浏览器做 GET 会得到 **404** ——
+> 要做标准 RP 接入，必须先补 GET 路由，这项能力目前没有。
+> 本文此前写的是「GET + 302 + 点授权按钮」，那是照规范抄的流程，服务端从来没实现过
+> （2026-12-05 带票实测：GET 404、POST 200）。
+
+1. **先登录拿令牌**（新设备首次登录可能返回 `is_tmp:true` 的临时令牌，
+   需按上一节换正式令牌）：
 
 ```http
-GET /auth/authorize?client_id=test-client&redirect_uri=http://localhost:3000/callback&response_type=code&scope=openid%20profile%20email&state=123456
+POST /auth/login
+Content-Type: application/json
+
+{"identifier":"alice","verifyCode":"<密码>","verifyType":"USERNAME","authType":"PASSWORD"}
 ```
 
-2. **用户登录并授权**：
+2. **用登录令牌换授权码**（`state` 必填；`redirect_uri` 必须与客户端注册值**完全一致**）：
 
-输入用户名和密码（默认管理员：admin/123456），点击授权按钮。
+```http
+POST /auth/authorize
+Content-Type: application/json
+Authorization: Bearer <access_token>
 
-3. **获取授权码**：
-
-服务会重定向到 `redirect_uri`，携带授权码和state参数：
-
-```
-http://localhost:3000/callback?code=authorization_code&state=123456
+{"client_id":"test-client","redirect_uri":"http://localhost:3000/callback","response_type":"code","state":"123456","scope":"openid profile email"}
 ```
 
-4. **交换令牌**：
+响应给出 `code` 和拼好的 `redirect_uri`，但**跳不跳由调用方决定**：
 
-使用授权码向令牌端点请求访问令牌：
+```json
+{"code":10000,"message":"success","data":{"code":"Bz5KYQ0G…","state":"123456","redirect_uri":"http://localhost:3000/callback?code=Bz5KYQ0G…&state=123456"}}
+```
+
+3. **用授权码换令牌**（**必须是 JSON**：服务端请求结构体只有 `json:` 标签，
+   表单编码一个字段也绑不上，会因缺少 `grant_type` 直接 400）：
 
 ```http
 POST /auth/token
-Content-Type: application/x-www-form-urlencoded
+Content-Type: application/json
 
-grant_type=authorization_code&code=authorization_code&client_id=test-client&client_secret=test-secret&redirect_uri=http://localhost:3000/callback
+{"grant_type":"authorization_code","code":"<code>","client_id":"test-client","client_secret":"<secret>","redirect_uri":"http://localhost:3000/callback"}
 ```
 
-5. **获取用户信息**：
+授权码一次性：用过即作废，再换会得到 `400` + 「授权码已使用」。
+
+4. **获取用户信息**：
 
 使用访问令牌获取用户信息：
 
@@ -246,9 +263,9 @@ Authorization: Bearer access_token
 }
 ```
 
-`sub` 是用户的稳定标识（十进制 userID），客户端应当把它当作本地账号的
-外部主键长期保存。用户档案（邮箱/昵称/头像）由 LandcUserManager 提供，
-SSO 只保管认证与令牌，不重复存一份。
+`sub` 是用户的稳定标识（十进制 userID 的**字符串**形式），客户端应当把它当作本地账号的
+外部主键长期保存。注意 `/auth/introspect` 的 `sub` 是**数字**，两个端点形状不同，
+都是服务端现状，已实测。
 
 > **能力边界（重要）**：本服务当前签发 `access_token` / `refresh_token`，
 > **不签发 `id_token`**。因此它是「OAuth2 授权服务器 + OIDC 的 userinfo/jwks
@@ -259,22 +276,26 @@ SSO 只保管认证与令牌，不重复存一份。
 
 ### 2. 刷新令牌模式
 
-当访问令牌过期时，使用刷新令牌获取新的访问令牌：
+访问令牌过期时用刷新令牌换新的（同样必须是 JSON）：
 
 ```http
 POST /auth/token
-Content-Type: application/x-www-form-urlencoded
+Content-Type: application/json
 
-grant_type=refresh_token&refresh_token=refresh_token&client_id=test-client&client_secret=test-secret
+{"grant_type":"refresh_token","refresh_token":"<refresh_token>","client_id":"test-client","client_secret":"<secret>"}
 ```
+
+刷新会**轮换**：返回新的 `access_token` 与 `refresh_token`，旧的 access_token
+随即失效（实测：刷新后用旧令牌调 `/auth/userinfo` 得 401）。所以刷新之后
+必须把新令牌写回本地，别继续用手里那个。
 
 ### 3. 客户端凭证模式（服务间调用）
 
 ```http
 POST /auth/token
-Content-Type: application/x-www-form-urlencoded
+Content-Type: application/json
 
-grant_type=client_credentials&client_id=test-client&client_secret=test-secret&scope=api
+{"grant_type":"client_credentials","client_id":"test-client","client_secret":"<secret>","scope":"api"}
 ```
 
 ### 4. 验证码登录

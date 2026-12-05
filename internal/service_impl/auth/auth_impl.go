@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -22,6 +21,7 @@ import (
 	"github.com/LandcLi/LandcSSO/service"
 	"github.com/LandcLi/LandcSSO/utility/config"
 	"github.com/LandcLi/LandcSSO/utility/security"
+	"github.com/LandcLi/landc-go/api/core"
 	frameauth "github.com/LandcLi/landc-go/frame/pkg/auth"
 	"github.com/LandcLi/landc-go/log/facade"
 	"gorm.io/gorm"
@@ -596,28 +596,28 @@ func (s *authServiceImpl) GenerateAuthorizationCode(ctx context.Context, userID 
 func (s *authServiceImpl) ValidateAuthorizationCode(ctx context.Context, code, clientID, redirectURI, codeVerifier string) (*model.AuthorizationCode, error) {
 	authCode, err := dao.GetTokenDao().FindByCode(code)
 	if err != nil {
-		return nil, errors.New("授权码不存在")
+		return nil, core.NewError(core.ErrorCodeBadRequest, "授权码不存在")
 	}
 
 	if authCode.Used {
-		return nil, errors.New("授权码已使用")
+		return nil, core.NewError(core.ErrorCodeBadRequest, "授权码已使用")
 	}
 
 	if time.Now().After(authCode.ExpiresAt) {
-		return nil, errors.New("授权码已过期")
+		return nil, core.NewError(core.ErrorCodeBadRequest, "授权码已过期")
 	}
 
 	if authCode.ClientID != clientID {
-		return nil, errors.New("客户端ID不匹配")
+		return nil, core.NewError(core.ErrorCodeBadRequest, "客户端ID不匹配")
 	}
 
 	if authCode.RedirectURI != redirectURI {
-		return nil, errors.New("重定向URI不匹配")
+		return nil, core.NewError(core.ErrorCodeBadRequest, "重定向URI不匹配")
 	}
 
 	if authCode.CodeChallenge != "" {
 		if codeVerifier == "" {
-			return nil, errors.New("缺少code_verifier参数")
+			return nil, core.NewError(core.ErrorCodeBadRequest, "缺少code_verifier参数")
 		}
 
 		var expectedCodeChallenge string
@@ -629,7 +629,7 @@ func (s *authServiceImpl) ValidateAuthorizationCode(ctx context.Context, code, c
 		}
 
 		if authCode.CodeChallenge != expectedCodeChallenge {
-			return nil, errors.New("code_verifier验证失败")
+			return nil, core.NewError(core.ErrorCodeBadRequest, "code_verifier验证失败")
 		}
 	}
 
@@ -653,39 +653,6 @@ func GenerateRandomString(length int) string {
 		b[i] = charset[n.Int64()]
 	}
 	return string(b)
-}
-
-func (s *authServiceImpl) GetJWKS(ctx context.Context) (*v1.JWKSResponse, error) {
-	keyService := service.GetKeyService()
-	if keyService == nil {
-		return &v1.JWKSResponse{Keys: []v1.Key{}}, nil
-	}
-
-	currentKey, err := keyService.GetCurrentKey()
-	if err != nil {
-		return &v1.JWKSResponse{Keys: []v1.Key{}}, nil
-	}
-
-	publicKey, ok := currentKey.PublicKey.(*rsa.PublicKey)
-	if !ok {
-		return nil, errors.New("无效的公钥类型")
-	}
-
-	n := base64.RawURLEncoding.EncodeToString(publicKey.N.Bytes())
-	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(publicKey.E)).Bytes())
-
-	return &v1.JWKSResponse{
-		Keys: []v1.Key{
-			{
-				Kty: "RSA",
-				Alg: "RS256",
-				Use: "sig",
-				Kid: currentKey.ID,
-				N:   n,
-				E:   e,
-			},
-		},
-	}, nil
 }
 
 func (s *authServiceImpl) Introspect(ctx context.Context, tokenString string, ip string, deviceFingerprint string) (*v1.IntrospectResponse, error) {

@@ -30,35 +30,70 @@
 ### 1.1 授权端点
 
 - **URL**: `/auth/authorize`
-- **方法**: GET
-- **描述**: 处理OAuth 2.0授权请求
+- **方法**: POST
+- **鉴权**: **必须**带 `Authorization: Bearer <access_token>`（已登录用户的令牌）
+- **描述**: 为已登录用户签发一次性授权码
 
-**请求参数**:
+> **这不是 RFC 6749 的浏览器授权端点，接入前必须知道差别。**
+>
+> | | 本服务 | 标准 authorization endpoint |
+> |---|---|---|
+> | 方法 | `POST` | `GET`（浏览器跳转） |
+> | 凭证 | Bearer 令牌 | 会话 Cookie / 登录页 |
+> | 响应 | JSON（`redirect_uri` + `code` + `state`） | `302` 到 `redirect_uri` |
+> | 交互 | 无（后端直调） | 登录页、同意页 |
+>
+> OIDC discovery 的 `authorization_endpoint` 声明的是 `issuer + /auth/authorize`，
+> 标准客户端（Grafana / GitLab / ArgoCD）会把它交给浏览器做 GET 跳转 ——
+> 落到本服务是 **404**（本服务只注册了 POST）。要做标准 RP 接入，必须先补
+> GET 路由（含登录态判定与 302），这项能力目前没有，见 `03-now` 的洞表。
+>
+> 本文档此前把这里写成「GET、302、未登录显示登录页、用户同意授权」，
+> 那是照 RFC 抄的流程图，服务端从来没有这些行为 —— 2026-12-05 对着真服务
+> 逐条核过（GET 带票 404、POST 带票 200），在此更正。
+
+**请求体**（`application/json`；表单编码不会被绑定，会因 `binding:"required"` 直接 400）:
 
 | 参数名 | 类型 | 必填 | 描述 |
 |-------|------|------|------|
-| client_id | string | 是 | 客户端ID |
-| redirect_uri | string | 是 | 重定向URI |
-| response_type | string | 是 | 响应类型，固定为"code" |
+| client_id | string | 是 | 客户端 ID |
+| redirect_uri | string | 是 | 重定向 URI，必须与该客户端注册的列表**完全一致** |
+| response_type | string | 是 | 固定 `code`，别的值直接拒 |
+| state | string | 是 | CSRF 防伪随机串，原样回传（RFC 6749 §10.12） |
 | scope | string | 否 | 请求的权限范围 |
-| state | string | 是 | 客户端生成的随机字符串，用于防止CSRF攻击 |
-| nonce | string | 否 | 用于ID Token的防重放攻击 |
-| code_challenge | string | 否 | PKCE代码挑战 |
-| code_challenge_method | string | 否 | PKCE代码挑战方法，支持"S256"或"plain" |
+| nonce | string | 否 | 写进 ID Token 的防重放值 |
+| code_challenge | string | 否 | PKCE 代码挑战 |
+| code_challenge_method | string | 否 | `S256` 或 `plain` |
 
-**响应**:
+**响应**（框架封套，成功码 `10000`）:
 
-- 成功: 重定向到redirect_uri，携带code和state参数
-- 失败: 重定向到redirect_uri，携带error和error_description参数
+```json
+{
+  "code": 10000,
+  "message": "success",
+  "data": {
+    "redirect_uri": "http://localhost:3000/callback?code=Bz5KYQ0GaL5d3ay1xvMK0XmSxsAJDUiR&state=xyz",
+    "code": "Bz5KYQ0GaL5d3ay1xvMK0XmSxsAJDUiR",
+    "state": "xyz"
+  }
+}
+```
 
-**逻辑**:
+服务端**不会**自己跳转：`redirect_uri` 只是拼好返回，跳不跳由调用方决定。
 
-1. 验证client_id和redirect_uri
-2. 检查用户是否已登录
-3. 未登录则显示登录页面
-4. 已登录则显示授权页面（如果需要）
-5. 用户同意授权后，生成授权码
-6. 重定向到redirect_uri，携带授权码
+**真实逻辑**（`internal/controller/auth/auth.go` 的 `Authorize`）:
+
+1. `response_type` 不是 `code` → 拒；`state` 为空 → 拒
+2. `client_id` 不存在 / 客户端被禁用 → 拒
+3. `redirect_uri` 不在该客户端注册列表内 → 拒（严格相等，不做前缀匹配）
+4. 从 context 取当前用户（未带票由中间件拦成 401）
+5. 生成一次性授权码（用一次即作废，过期时间见服务端配置）
+6. 返回 `code` 与拼好的 `redirect_uri`
+
+**错误响应**：参数类错误目前有两种形态 —— 授权码校验错误已规范成 `400` +
+具体原因（`ValidateAuthorizationCode` 用 `core.NewError(core.ErrorCodeBadRequest, ...)`），
+而本节 1–3 步的校验仍是普通 `errors.New`，框架会回 `500` + `internal server error`
+（丢失具体原因）。这是已知缺口，见 `03-now`。
 
 ### 1.2 令牌端点
 

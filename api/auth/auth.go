@@ -28,7 +28,6 @@ type AuthController interface {
 	Authorize(ctx context.Context, req *v1.AuthorizationCodeRequest) (*v1.AuthorizationCodeResponse, error)
 	Token(ctx context.Context, req *v1.TokenRequest) (*v1.TokenResponse, error)
 	Introspect(ctx context.Context, req *v1.IntrospectRequest) (*v1.IntrospectResponse, error)
-	GetJWKS(ctx context.Context) (*v1.JWKSResponse, error)
 }
 
 // contextKey 请求元信息在 context 中的键类型。

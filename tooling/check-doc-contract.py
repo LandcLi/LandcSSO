@@ -86,13 +86,17 @@ ALLOW_PATHS = {
 
 # 已知冲突：文档与代码确实不一致，但**改哪边还没定**，所以先不判红、也不许偷偷改掉。
 # 这里每一条都必须写明「为什么不定」，否则就是拿白名单掩盖问题。
-KNOWN_CONFLICTS = {
-    ("GET", "/auth/authorize"):
-        "代码 tag 是 method:\"POST\"，README 与 docs/api.md 都写 GET。OAuth2 授权端点标准要求 GET"
-        "（浏览器重定向、参数在 query）。2026-12-05 实测：GET 与 POST 都返回 401（未匹配路由被"
-        "鉴权中间件兜底成 401，不是 404），所以**无法据此判定 GET 到底有没有注册** —— "
-        "待定：补 GET 路由，还是把文档改成 POST。",
-}
+#
+# 2026-12-05 清空：原本这里挂着
+#   ("GET", "/auth/authorize"): "代码是 POST，README 与 docs/api.md 都写 GET …待定"
+# 当时判不了的根因是探针只发了不带票的请求 —— 中间件先拦成 401，
+# 从状态码看不出路由到底有没有注册。带上令牌再测就定了：
+#   GET  /auth/authorize  → 404（路由不存在）
+#   POST /auth/authorize  → 200（返回 code）
+# 于是「改文档」而不是「补 GET 路由」：本服务是 POST + Bearer 语义，
+# docs/api.md 1.1 已按实测重写，并写明「标准 RP 接入前必须先补 GET」。
+# **白名单清空的价值在这里：它从「待定」变成了「已定」，而不是被藏起来。**
+KNOWN_CONFLICTS = {}
 
 # 错误码白名单：代码里没定义、但文档必须写的东西。
 # 框架 `landc-go` 的码不在这里 —— 脚本会去模块缓存里把它们捞出来（见 framework_codes）。

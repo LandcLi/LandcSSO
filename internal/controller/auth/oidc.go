@@ -1,6 +1,9 @@
 package auth
 
 import (
+	"crypto/rsa"
+	"encoding/base64"
+	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -88,8 +91,37 @@ func DiscoveryHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, doc)
 }
 
+// jwk 是单把公钥的线格式（RFC 7517），jwksResponse 是 jwks_uri 的响应体。
+//
+// 用 struct 而不是 gin.H：字段名带上 json 标签，`tooling/check-doc-contract.py`
+// 才能核对「docs 里写的 keys/kty/alg/use/kid 是代码里真实存在的字段」。
+// 手写 gin.H 时那个检查会报「字段名不是任何 struct 的 json 标签」——
+// 这不是检查器太严，而是「文档描述了一个代码里无法对应的形状」。
+type jwk struct {
+	Kty string `json:"kty"`
+	Alg string `json:"alg"`
+	Use string `json:"use"`
+	Kid string `json:"kid"`
+	N   string `json:"n,omitempty"`
+	E   string `json:"e,omitempty"`
+}
+
+type jwksResponse struct {
+	Keys []jwk `json:"keys"`
+}
+
 // JWKSHandler 返回签名公钥集合（jwks_uri）。
 // 必须匿名可访问：验证 ID Token 签名的客户端不会带我方令牌。
+//
+// 这里内联了取公钥的逻辑，而不是调 service.GetAuthService().GetJWKS ——
+// 原因是框架的路由生成规则：没有「请求结构体」参数的方法会被兜底注册成
+// `GET /<方法名小写>`（见 landc-go frame/pkg/web/meta.go:37-41）。
+// 于是 controller 上的 `GetJWKS(ctx)` 凭空多出一个 `/getjwks` 路由，
+// 而它走的是 controller 方法、不过这里「HS 算法返回空 keys」的分支，
+// 在 HS256 配置下返回 RS256 公钥 —— 与 /auth/jwks 行为不一致，
+// 且任何读代码的人都以为「本仓库没有这个端点」。
+//
+// 判据：**同一个能力只留一条路**。方法删掉，影子路由随之消失。
 func JWKSHandler(c *gin.Context) {
 	// 对称签名算法（HS256/HS384/HS512）用的是共享密钥，无法也不应公开公钥。
 	// 此前这里无条件返回 RSA 公钥，而默认配置是 HS256 —— discovery 声称 HS256、
@@ -97,24 +129,41 @@ func JWKSHandler(c *gin.Context) {
 	// 按规范：对称算法返回空 keys 集合。
 	if alg := signingAlg(config.GetConfig()); strings.HasPrefix(strings.ToUpper(alg), "HS") {
 		c.Header("Cache-Control", "public, max-age=3600")
-		c.JSON(http.StatusOK, gin.H{"keys": []any{}})
+		c.JSON(http.StatusOK, jwksResponse{Keys: []jwk{}})
 		return
 	}
 
-	svc := service.GetAuthService()
-	if svc == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{jsonKeyError: "认证服务未初始化"})
+	keyService := service.GetKeyService()
+	if keyService == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{jsonKeyError: "密钥服务未初始化"})
 		return
 	}
-
-	resp, err := svc.GetJWKS(c.Request.Context())
+	currentKey, err := keyService.GetCurrentKey()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{jsonKeyError: err.Error()})
+		// 取不到当前密钥时返回空集合而不是 500：jwks 是「我能验哪些签名」的声明，
+		// 没有可用公钥就等于空集合，客户端会据此判定无法验签，语义一致。
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.JSON(http.StatusOK, jwksResponse{Keys: []jwk{}})
 		return
 	}
+	publicKey, ok := currentKey.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{jsonKeyError: "无效的公钥类型"})
+		return
+	}
+
+	n := base64.RawURLEncoding.EncodeToString(publicKey.N.Bytes())
+	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(publicKey.E)).Bytes())
 
 	c.Header("Cache-Control", "public, max-age=3600")
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, jwksResponse{Keys: []jwk{{
+		Kty: "RSA",
+		Alg: "RS256",
+		Use: "sig",
+		Kid: currentKey.ID,
+		N:   n,
+		E:   e,
+	}}})
 }
 
 // isAbsoluteURL 判断是否为带 scheme 的绝对 URL。
