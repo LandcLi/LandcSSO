@@ -73,15 +73,15 @@ ALLOW_PATHS = {
     "/auth/login": "LandcSSO 的端点",
     "/auth/refresh": "LandcSSO 的端点",
     "/api/common/send-verify-code": "LandcUserManager 的端点，LandcSSO 只是转发调用",
-    # 下面三段是 docs/api.md 里**写了详细请求/响应、但代码里一个都没有**的接口。
-    # 2026-12-05 补反向路由检查时暴露（35 处报错的绝大部分来自这里）：
-    #   - 第 2 章「用户管理接口」8 个 `/user/*`
-    #   - 第 4 章「审计日志接口」4 个 `/audit/*`
-    #   - 第 5 章「监控接口」4 个 `/monitor/*`
-    # 这些是**规划**不是现状。登记而不是删掉，是因为「删文档还是补实现」需要拍板（见 03-now）。
-    "/user/": "docs/api.md 第 2 章规划的 8 个端点，代码未实现；待定：删文档或补实现",
-    "/audit/": "docs/api.md 第 4 章规划的 4 个端点，代码未实现；待定：删文档或补实现",
-    "/monitor/": "docs/api.md 第 5 章规划的 4 个端点，代码未实现；待定：删文档或补实现",
+    # 说明「某功能归谁」时要写出对方的真实端点。它们不是 SSO 的路由，删掉文档也
+    # 不该让读者找不到人，所以这里放行并标清归属（2026-12-05 删三章时新增）。
+    "/api/user": "LandcUserManager 的端点族，docs/api.md 用它指路「用户管理不在这」",
+    "/api/permission/audit/list": "LandcPermission 的审计端点，docs/api.md 用它指路",
+    "/api/ticket/audit": "LandcPermission 的票据审计端点，docs/api.md 用它指路",
+    # 这里曾经登记过 `/user/`、`/audit/`、`/monitor/` 三个前缀（docs/api.md 第 2/4/5 章
+    # 「规划中、代码里没有」）。2026-12-05 甲方按「最小功能拆分」原则拍板：**删文档**，
+    # 不补实现 —— SSO 只管认证与客户端管理，用户资料/审计/监控是别人的职责。
+    # 那三章连同这三条登记一起删掉了，所以这里不留白名单：再出现就是真错。
 }
 
 # 已知冲突：文档与代码确实不一致，但**改哪边还没定**，所以先不判红、也不许偷偷改掉。
@@ -105,10 +105,10 @@ ALLOW_CODES = {}
 ALLOW_FIELDS = {
     "department_id", "level", "owner_id", "sensitivity", "time",
     "phone", "action",
-    # 下面四个只出现在第 2/4 章的**规划**接口里（用户资料、扫码登录、审计分页），
-    # 那些结构体根本不存在，所以查不到 json 标签是必然的 —— 不是文档笔误。
-    # 待第 2/4 章按上面的取舍处理掉（删或实现）之后，这四条应该跟着删。
-    "avatar", "qrcode_id", "expire_time", "size",
+    # 框架统一响应包装：`{"code":10000,"message":"success","data":{...}}`。
+    # `data` 是 landc-go 的外层键，不是任何结构体的 json 标签 —— 文档这样写是对的。
+    # 放行它不影响 `data.pubkey` 那条检查（那是判「字段名」，这是判「外层键」）。
+    "data",
 }
 
 # 业务码可能在框架里（`core.ErrorCodeInvalidParams` 之类）。这些模块的源码要一起扫，
