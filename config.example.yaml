@@ -50,6 +50,20 @@ user_manager:
   # 该值必须与 LUM 的 service_auth.key 完全一致；留空则不带该头（userinfo 不可用）。
   serviceKey: ""
 
+# 入站服务间调用的共享密钥（D053）。
+#
+# 与上面 user_manager.serviceKey（出站方向，发给 LUM）不是一回事：
+# 那个是本服务证明「我是合法调用方」，这个是对方证明「我是合法调用方」。
+#
+# 目前只有一个消费点：POST /auth/revoke-user-tokens —— 账号改密/重置密码后
+# 把该账号名下所有令牌作废（「改密＝把别人踢出去」）。调用发生在改密流程之中，
+# 用户手里的令牌正在作废，所以不能用用户令牌鉴权。
+#
+# 留空表示不启用：该端点恒 401（漏配只会更严格，不会放开）。
+# 必须与 LUM 的 credential_revocation.service_key 一致。
+service_auth:
+  key: ""
+
 # 首次启动种子数据（生产请关闭）
 seed:
   enabled: true

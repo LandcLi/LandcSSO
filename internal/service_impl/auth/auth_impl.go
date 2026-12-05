@@ -291,6 +291,15 @@ func (s *authServiceImpl) ExchangeTempToken(ctx context.Context, tempToken strin
 			if err := json.Unmarshal(tempTokenDataJSON, &tempTokenData); err == nil {
 				if userID, ok := tempTokenData["user_id"].(float64); ok {
 					username, _ := tempTokenData["username"].(string)
+					// 兑换前必须回查账号状态（D053）。
+					//
+					// 临时令牌**不入库**（只存 Redis / 只活在 claims 里），所以任何
+					// 「按账号撤销」都碰不到它 —— 它因此成了注销之后唯一还能换出
+					// 正式令牌的凭据（TTL 30 分钟）。兑换是它变成「长期凭据」的唯一
+					// 一步，把检查放在这里，等于把这条路在终点堵死。
+					if err := s.ensureAccountUsable(ctx, uint(userID)); err != nil {
+						return nil, err
+					}
 					rc.Del(ctx, tempTokenKey)
 					return s.generateTokens(ctx, uint(userID), username, "", ip, deviceFingerprint)
 				}
@@ -303,8 +312,27 @@ func (s *authServiceImpl) ExchangeTempToken(ctx context.Context, tempToken strin
 	if err != nil {
 		return nil, errors.New("临时令牌不存在或已过期")
 	}
+	if err := s.ensureAccountUsable(ctx, claims.UserID); err != nil {
+		return nil, err
+	}
 
 	return s.generateTokens(ctx, claims.UserID, claims.Username, "", ip, deviceFingerprint)
+}
+
+// ensureAccountUsable 是 isAccountUsable 的「出错即拒绝」包装。
+//
+// 为什么单独包一层：兑换路径上「问不到用户中心」与「账号已失效」必须都拒绝，
+// 但错误文案要能区分（前者可重试，后者要重新登录）。
+func (s *authServiceImpl) ensureAccountUsable(ctx context.Context, userID uint) error {
+	active, err := s.isAccountUsable(ctx, userID)
+	if err != nil {
+		facade.Errorf("兑换临时令牌时校验账号状态失败（user_id=%d），按拒绝处理: %v", userID, err)
+		return errors.New("账号状态校验失败，请稍后重试")
+	}
+	if !active {
+		return errors.New("账号已不可用，请重新登录")
+	}
+	return nil
 }
 
 func (s *authServiceImpl) RefreshToken(ctx context.Context, refreshToken string, clientID string, clientSecret string, ip string, deviceFingerprint string) (*model.TokenResponse, error) {
@@ -406,6 +434,41 @@ func (s *authServiceImpl) revokeUserTokens(ctx context.Context, userID uint) err
 		}
 	}
 	return dao.GetTokenDao().RevokeByUserID(userID)
+}
+
+// RevokeUserTokens 撤销账号名下全部未撤销的令牌（D053）。
+//
+// 与 revokeUserTokens 的关系：那个是内部实现（登出/强制下线在用，只返回 error），
+// 这里多一个「新撤了几条」的返回值 —— 服务间调用的调用方需要它来判断
+// 「这次调用真的产生了效果」，否则「端点回 200」就成了唯一证据。
+//
+// 为什么改密必须走到这里：令牌是签发那一刻的快照，改密不会改变签名与 exp。
+// 此前实测过「改密后 introspect 仍 active」，于是旧令牌还能换新票 ——
+// 而「改密＝把别人踢出去」是用户心里的默认语义，不实现等于这个动作失效一半。
+func (s *authServiceImpl) RevokeUserTokens(ctx context.Context, userID uint, reason string) (int64, error) {
+	if userID == 0 {
+		return 0, errors.New("user_id 不能为 0")
+	}
+
+	// 先数一遍「本来还活着」的，再统一置撤销 —— 顺序不能反：
+	// 置完再查，count 恒为 0，返回值永远是「撤了 0 条」。
+	tokens, err := dao.GetTokenDao().FindByUserID(userID)
+	if err != nil {
+		return 0, err
+	}
+	var pending int64
+	for _, t := range tokens {
+		if !t.Revoked {
+			pending++
+		}
+	}
+
+	if err := s.revokeUserTokens(ctx, userID); err != nil {
+		return 0, err
+	}
+
+	facade.Infof("按账号撤销令牌 user=%d reason=%s revoked=%d", userID, reason, pending)
+	return pending, nil
 }
 
 func (s *authServiceImpl) notifyClients(userID uint) error {

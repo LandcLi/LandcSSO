@@ -41,6 +41,8 @@ redis:
   addr: ""
 user_manager:
   mode: "local"
+service_auth:
+  key: "test-service-key"
 seed:
   enabled: true
   clientId: "sqlite-smoke-client"

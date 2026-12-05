@@ -16,6 +16,12 @@ type AuthController interface {
 	RefreshToken(ctx context.Context, req *v1.RefreshTokenRequest) (*v1.TokenResponse, error)
 	RevokeToken(ctx context.Context, req *v1.RevokeTokenRequest) error
 	Logout(ctx context.Context, req *v1.LogoutRequest) error
+
+	// RevokeUserTokens 撤销账号名下全部令牌（服务间调用，X-Service-Key 鉴权）。
+	//
+	// 收 *gin.Context 而不是 context.Context：它要读请求头做服务间鉴权，
+	// 而框架传给 controller 的 std context 里没有 HTTP 信息（见 Permission 的同名说明）。
+	RevokeUserTokens(ctx *gin.Context, req *v1.RevokeUserTokensRequest) (*v1.RevokeUserTokensResponse, error)
 	GenerateAuthorizationCode(ctx context.Context, req *v1.GenerateAuthorizationCodeRequest) (*v1.GenerateAuthCodeResponse, error)
 	ValidateAuthorizationCode(ctx context.Context, req *v1.ValidateAuthorizationCodeRequest) (*model.AuthorizationCode, error)
 	GetThirdPartyAuthURL(ctx context.Context, req *v1.ThirdPartyAuthURLRequest) (*v1.ThirdPartyAuthURLResponse, error)

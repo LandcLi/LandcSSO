@@ -2,15 +2,19 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/gin-gonic/gin"
 
 	authApi "github.com/LandcLi/LandcSSO/api/auth"
 	v1 "github.com/LandcLi/LandcSSO/api/auth/v1"
 	thirdparty "github.com/LandcLi/LandcSSO/internal/service_impl/third_party"
 	"github.com/LandcLi/LandcSSO/model"
 	"github.com/LandcLi/LandcSSO/service"
+	"github.com/LandcLi/LandcSSO/utility/config"
 	"github.com/LandcLi/LandcSSO/utility/security"
 	userapi "github.com/LandcLi/LandcUserManager/api/user"
 	userv1api "github.com/LandcLi/LandcUserManager/api/user/v1"
@@ -228,6 +232,34 @@ func (c *authController) Logout(ctx context.Context, req *v1.LogoutRequest) erro
 	// 调用认证服务登出
 	return service.GetAuthService().Logout(ctx, claims.UserID, ip, deviceFingerprint, userAgent)
 }
+
+// RevokeUserTokens 撤销账号名下全部令牌（服务间调用）。
+//
+// 鉴权只看 X-Service-Key：这个端点的调用方是账号系统，调用时机在改密流程**之中**，
+// 那时用户手里的令牌正是即将作废的那个，拿它来鉴权没有意义（也可能根本没有）。
+//
+// 未配置密钥时恒 401 —— 漏配的表现是「端点不可用」，不是「端点裸奔」。
+// 恒定时间比较：逐字节比较会把密钥泄漏成响应耗时差。
+func (c *authController) RevokeUserTokens(ctx *gin.Context, req *v1.RevokeUserTokensRequest) (*v1.RevokeUserTokensResponse, error) {
+	cfg := config.GetConfig()
+	if cfg == nil || cfg.ServiceAuth.Key == "" {
+		return nil, core.NewError(core.ErrorCodeUnauthorized,
+			"该端点需要服务间调用凭证，但本服务未配置 service_auth.key")
+	}
+	got := ctx.GetHeader(serviceKeyHeader)
+	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(cfg.ServiceAuth.Key)) != 1 {
+		return nil, core.NewError(core.ErrorCodeUnauthorized, "服务间调用凭证无效（X-Service-Key）")
+	}
+
+	revoked, err := service.GetAuthService().RevokeUserTokens(ctx.Request.Context(), req.UserID, req.Reason)
+	if err != nil {
+		return nil, err
+	}
+	return &v1.RevokeUserTokensResponse{UserID: req.UserID, Revoked: revoked}, nil
+}
+
+// serviceKeyHeader 与服务端其它仓库同名（LUM 的 X-Service-Key）。
+const serviceKeyHeader = "X-Service-Key"
 
 func (c *authController) GenerateAuthorizationCode(ctx context.Context, req *v1.GenerateAuthorizationCodeRequest) (*v1.GenerateAuthCodeResponse, error) {
 	userID, err := getUserIDFromContext(ctx)

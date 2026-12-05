@@ -335,6 +335,26 @@ Content-Type: application/json
 }
 ```
 
+### 7. 按账号撤销令牌（服务间调用）
+
+改密/重置密码之后把该账号名下**所有**令牌作废（`revoked=true`）。调用方是
+LandcUserManager，不是终端用户 —— 这个时机用户手里的令牌正在作废，不能拿它鉴权。
+
+```bash
+curl -X POST http://127.0.0.1:8080/auth/revoke-user-tokens \
+  -H 'X-Service-Key: <与 service_auth.key 一致>' \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":42,"reason":"password-changed"}'
+# → {"data":{"user_id":42,"revoked":3}}
+```
+
+- `service_auth.key` 未配置时该端点**恒 401**（漏配只会更严格），启动不会因此失败。
+- 返回值 `revoked` 是**本次新撤销**的条数，第二次调用为 0（幂等）。
+- 撤销只写库：`ValidateToken` 每次都以库为准，所以下一次请求就进不来；
+  缓存只用于加速拒绝，写缓存失败不影响正确性。
+- 为什么需要它：令牌是签发那一刻的快照，改密不会改变签名与过期时间。
+  实测过「改密后 `introspect` 仍 active」——不撤就是「改密踢不掉别人」。
+
 ## SDK使用
 
 ### 1. 初始化SDK

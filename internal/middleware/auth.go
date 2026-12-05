@@ -24,6 +24,10 @@ var publicPrefixes = []string{
 	"/auth/introspect",
 	"/getjwks",
 	"/auth/exchange-temp-token",
+	// 账号生命周期钩子：调用方是 LandcUserManager（服务间共享密钥），
+	// 调用时机在改密流程之中 —— 用户手里的令牌正在作废，不能拿它鉴权。
+	// 跳过本中间件不等于不鉴权：控制器第一行校验 X-Service-Key（未配置即 401）。
+	"/auth/revoke-user-tokens",
 }
 
 func isPublicPath(path string) bool {

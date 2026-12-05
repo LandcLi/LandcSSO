@@ -26,6 +26,12 @@ type Config struct {
 	// 本结构不再重复定义，避免同一配置项出现两个不兼容的类型定义
 	// （框架为 string 级别，历史实现为 int 枚举，互相破坏解析）。
 	UserManager UserManagerConfig `yaml:"user_manager"`
+	// ServiceAuth 是**入站**服务间调用的共享密钥（`service_auth` 段）。
+	//
+	// 与 UserManager.ServiceKey（出站时发给 LUM）方向相反：
+	// 那个是本服务证明「我是合法调用方」，这个是对方证明「我是合法调用方」。
+	// 目前只有一个消费点：POST /auth/revoke-user-tokens（账号改密后踢下线）。
+	ServiceAuth ServiceAuthConfig `yaml:"service_auth"`
 	Seed        SeedConfig        `yaml:"seed"`
 	// TokenCleanup 过期令牌/授权码的定时物理清理配置。
 	TokenCleanup TokenCleanupConfig `yaml:"token_cleanup"`
@@ -54,6 +60,14 @@ type UserManagerConfig struct {
 	// 必须靠这个共享密钥放行。必须与 LUM 的 service_auth.key 完全一致；
 	// 留空则不带该头，/auth/userinfo 会因 LUM 返回 401 而报 502。
 	ServiceKey string `yaml:"serviceKey"`
+}
+
+// ServiceAuthConfig 是入站服务间调用的共享密钥。
+//
+// Key 为空表示不启用：此时 revoke-user-tokens 恒 401（漏配只会更严格）。
+// 必须与 LandcUserManager 的 credential_revocation.service_key 一致。
+type ServiceAuthConfig struct {
+	Key string `yaml:"key"`
 }
 
 // SeedConfig 首次启动的种子数据。生产环境请关闭。
