@@ -501,7 +501,7 @@ third_party:
     redirect_uri: "http://localhost:18080/auth/callback/github"
 ```
 
-> **state 说明**：state 由 SSO 服务端生成（`GET /auth/third-party-login` 返回 `data.state`），
+> **state 说明**：state 由 SSO 服务端生成（`POST /auth/third-party-login` 返回 `data.state`），
 > 回调时（`POST /auth/login` 或服务端回调端点）必须原样回传，校验通过后一次性销毁。
 
 ### 8. 生物识别登录（规划中）

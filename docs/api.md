@@ -1,5 +1,17 @@
 # LandcSSO API 文档
 
+> **实现状态（2026-12-05 用代码逐条核对）**
+>
+> - 第 1 章「认证相关接口」、第 3 章「客户端管理接口」、第 6 章「健康检查接口」：
+>   **已实现**，路径与代码里 `meta.Meta` 的 `path:"..."` 一致。
+> - 第 2 章「用户管理接口」、第 4 章「审计日志接口」、第 5 章「监控接口」：
+>   **规划中，代码里一条路由都没注册**。保留这些设计是为了记下接口形状，
+>   但照此调用会 404。删掉还是补实现，见 LandcPlan `03-now.md` 的洞表。
+>
+> 这个状态不是凭印象写的：`tooling/check-doc-contract.py` 会把本文里每个路径拿去
+> 和真实路由比对，正因为第 2/4/5 章整段对不上才被发现（此前 README 与本文都
+> 只说"支持用户管理"，没人核过有没有路由）。
+
 ## 1. 认证相关接口
 
 ### 1.1 授权端点
@@ -228,6 +240,66 @@
 3. 验证令牌签名
 4. 检查令牌是否过期
 5. 返回令牌验证结果
+
+### 1.7 授权码（真实端点，此前漏写）
+
+代码里生成/校验授权码是两个独立端点，不是上面 1.1 那个浏览器跳转端点。
+
+#### 1.7.1 生成授权码
+
+- **URL**: `/auth/generate-code`
+- **方法**: POST
+- **鉴权**: 需要用户令牌（从 Authorization 头取）
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| client_id | string | 是 | 已注册的客户端 |
+| redirect_uri | string | 是 | 必须与客户端登记的一致 |
+| scope | string | 否 | 申请的权限范围 |
+| state | string | 否 | 原样带回，防 CSRF |
+| nonce | string | 否 | 用于 ID Token 防重放 |
+| code_challenge | string | 否 | PKCE 挑战 |
+| code_challenge_method | string | 否 | `S256` 或 `plain` |
+
+响应：`{"code":"..."}`，授权码一次性使用。
+
+#### 1.7.2 校验授权码
+
+- **URL**: `/auth/verify-auth-code`
+- **方法**: POST
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| code | string | 是 | 授权码 |
+| client_id | string | 是 | 必须与生成时一致 |
+| redirect_uri | string | 是 | 必须与生成时一致 |
+| code_verifier | string | 否 | PKCE 原文（生成时用了 challenge 就必须给） |
+
+### 1.8 刷新令牌
+
+- **URL**: `/auth/refresh-token`
+- **方法**: POST
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| refresh_token | string | 是 | 刷新令牌 |
+| client_id | string | 否 | 公开客户端也需要带上 |
+| client_secret | string | 否 | 机密客户端需要 |
+| scope | string | 否 | 可选收窄 |
+
+### 1.9 撤销令牌
+
+- **URL**: `/auth/revoke-token`
+- **方法**: POST
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| token | string | 是 | 要撤销的令牌 |
+| client_id | string | 否 | 令牌所属客户端 |
+| client_secret | string | 否 | 机密客户端需要 |
+
+按**单个令牌**撤销。要按账号撤销全部令牌（账号系统注销/改密时用），
+见 README 第 7 节的 `/auth/revoke-user-tokens`（服务间调用，带 `X-Service-Key`）。
 
 ## 2. 用户管理接口
 
